@@ -123,7 +123,7 @@ Windows 应用通知以及微信、QQ、企业微信、钉钉、飞书等后台�
 > **注意**：仅支持单实例安装。重新安装或覆盖安装会自动替换 `%LOCALAPPDATA%\MacDock` 中的版本，请直接从资源管理器双击安装包运行。
 
 ### 单文件安装包安装
-1. 从 [Releases 页面](https://github.com/gadgetcue/MacDock/releases/latest) 下载 `MacDock-Setup.exe`（或从源码自行构建）。
+1. 从 [Releases 页面](https://github.com/chashiheng-byte/MacDock/releases/latest) 下载 `MacDock-Setup.exe`（或从源码自行构建）。
 2. 双击运行并点击确认；若 SmartScreen 提示未签名，点击「更多信息 > 仍要运行」。
 3. 安装程序会自动停止旧实例、部署到 `%LOCALAPPDATA%\MacDock`、创建开始菜单快捷方式与「设置 > 应用 > 已安装的应用」条目，并询问是否开机自启。
 4. 静默安装参数：`MacDock-Setup.exe /S`。
@@ -159,6 +159,9 @@ cd mac-dock
 - `@hide-taskbar on|off` 控制是否隐藏 Windows 原生任务栏；
 - `@notif-style both|banner|island` 控制通知显示方式（默认 `both`，同时在右上角横幅与灵动岛显示）；
 - 可选填写 `@macosicons-key = YOUR_KEY` 启用 macosicons.com 图标检索。
+
+## 参与贡献与分支管理
+欢迎提交 Issue 与 Pull Request 一起完善 MacDock！本仓库采用 `main`（稳定发布）+ `develop`（日常集成）的标准分支规范，详情请阅读 [贡献与分支管理指南（CONTRIBUTING.zh-CN.md）](CONTRIBUTING.zh-CN.md)。
 
 ## 隐私与致谢
 MacDock 不包含账号体系、统计分析或遥测代码；网络请求仅发生在局域网共享及你主动开启的在线功能（天气、歌词、汇率、在线小组件、图标/墙纸下载、更新检查等）。
