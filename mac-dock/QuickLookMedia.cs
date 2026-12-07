@@ -391,7 +391,7 @@ namespace MacDock
 
         public SignaturePad(float scale, Color back, Color ink)
         {
-            s = scale; this.ink = ink; BackColor = back; Text = "Signature";
+            s = scale; this.ink = ink; BackColor = back; Text = AppLanguage.Text("Signature");
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent; AutoScaleMode = AutoScaleMode.None; KeyPreview = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
             ClientSize = new Size(P(420), P(230));
@@ -434,7 +434,8 @@ namespace MacDock
         void Pill(Graphics g, string text, Rectangle r, Color fill, Color c)
         {
             using (GraphicsPath p = Layered.RoundedRect(r, r.Height / 2f)) using (var b = new SolidBrush(fill)) g.FillPath(b, p);
-            TextRenderer.DrawText(g, text, Typography.Secondary(), r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            text = AppLanguage.Text(text);
+            TextRenderer.DrawText(g, text, Typography.FontFor(Typography.Secondary(), text), r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -442,7 +443,8 @@ namespace MacDock
             Graphics g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            TextRenderer.DrawText(g, "Sign inside the box", Typography.Secondary(), new Rectangle(0, P(10), Width, P(24)), ink, TextFormatFlags.HorizontalCenter);
+            string hint = AppLanguage.Text("Sign inside the box");
+            TextRenderer.DrawText(g, hint, Typography.FontFor(Typography.Secondary(), hint), new Rectangle(0, P(10), Width, P(24)), ink, TextFormatFlags.HorizontalCenter);
             using (GraphicsPath p = Layered.RoundedRect(area, P(10))) g.FillPath(Brushes.White, p);
             using (var pen = new Pen(Color.Black, 2.2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 foreach (var line in strokes) if (line.Count > 1) g.DrawLines(pen, line.ToArray());

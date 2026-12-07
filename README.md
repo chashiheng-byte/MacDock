@@ -453,6 +453,9 @@ build.bat
 
 `build.bat` builds and deploys the live copy to `%LOCALAPPDATA%\MacDock\MacDock.exe` (flat folder); no exe stays in `mac-dock/`. To package the installer, run `installer\build-setup.ps1 -Exe <path to a built MacDock.exe>`. Run `restore-taskbar.bat` if the taskbar stays hidden.
 
+## Language
+Fresh installs use Simplified Chinese by default, regardless of the Windows display language. In **Settings > General > Language**, choose **Chinese (Simplified)** or **English**; the choice is saved with the user's settings and can be changed at any time. Chinese strings are maintained in `mac-dock/locales/zh-CN.tsv` and cover the main settings pages, menus, dialogs, Dock, menu bar, widgets, onboarding and common feature surfaces. Windows-owned dialogs and content supplied by Windows or the user can still appear in their original language; untranslated app strings fall back to English.
+
 ## Configuration
 Edit `mac-dock/dock.txt`. Lines starting with `#` are ignored; `Label | target` sets a custom name; `---` starts the right-hand section; `@hide-taskbar on|off` toggles the taskbar.
 An optional macosicons.com API key goes in `dock.txt` as `@macosicons-key = YOUR_KEY` or in the `MACOSICONS_API_KEY` environment variable.

@@ -551,7 +551,7 @@ namespace MacDock
         AvatarCrop(Bitmap pic)
         {
             img = pic; cx = pic.Width / 2f; cy = pic.Height / 2f;
-            Text = "Crop photo";
+            Text = AppLanguage.Text("Crop photo");
             MacLook.Sheet(this, false);
             MaximizeBox = MinimizeBox = ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;

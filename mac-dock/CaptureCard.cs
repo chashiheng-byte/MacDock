@@ -120,7 +120,7 @@ namespace MacDock
             }
             FormBorderStyle = FormBorderStyle.None; AutoScaleMode = AutoScaleMode.None; ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual; TopMost = true;
-            Text = "MacDock capture";
+            Text = AppLanguage.Text("MacDock capture");
             int w = thumbW + 2 * (rim + pad), h = thumbH + 2 * (rim + pad);
             Rectangle wa = screen.WorkingArea;
             int m = (int)(16 * sc);

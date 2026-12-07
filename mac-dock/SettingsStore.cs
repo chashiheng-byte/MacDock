@@ -129,7 +129,7 @@ namespace MacDock
         {
             var show = new System.Threading.Thread(() =>
             {
-                if (MacBox.Show("The settings file " + Path.GetFileName(file) + " is damaged. MacDock has left it untouched.\n\nOpen the folder with the saved copies, so you can choose what to put back?",
+                if (MacBox.Show(AppLanguage.Format("The settings file {0} is damaged. MacDock has left it untouched.\n\nOpen the folder with the saved copies, so you can choose what to put back?", Path.GetFileName(file)),
                     "MacDock", System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Warning) != System.Windows.Forms.DialogResult.Yes) return;
                 try { System.Diagnostics.Process.Start("explorer.exe", "\"" + Backups + "\""); } catch (Exception e) { Program.Log(e); }
             }) { IsBackground = true };

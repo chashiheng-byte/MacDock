@@ -88,7 +88,7 @@ namespace MacDock
                     if (System.IO.Directory.Exists(folder)) d.SelectedPath = folder;
                     if (d.ShowDialog(this) != DialogResult.OK) return;
                     string why = choose(d.SelectedPath);
-                    if (why != null) MacBox.Show(this, "MacDock can't save " + what + " there:\n\n" + why + "\n\nThe previous folder is unchanged.", "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    if (why != null) MacBox.Show(this, AppLanguage.Format("MacDock can't save {0} there:\n\n{1}\n\nThe previous folder is unchanged.", AppLanguage.Text(what), why), "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     else BeginInvoke((Action)(() => BuildPage(current)));
                 }
             });

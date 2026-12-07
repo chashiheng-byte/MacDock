@@ -38,7 +38,7 @@ namespace MacDock
         {
             this.path = path;
             sc = Dpi.Of(Screen.FromPoint(Cursor.Position));
-            Text = "Trim " + Typography.Safe(Path.GetFileName(path));
+            Text = AppLanguage.Text("Trim " + Typography.Safe(Path.GetFileName(path)));
             AutoScaleMode = AutoScaleMode.None; DoubleBuffered = true; MaximizeBox = false;
             MacLook.Sheet(this, false); StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(P(720), P(180));

@@ -85,8 +85,11 @@ namespace MacDock
         protected static void Say(Graphics g, string s, Font f, Color c, Rectangle r, TextFormatFlags extra = TextFormatFlags.Default)
         {
             if (string.IsNullOrEmpty(s)) return;
+            s = AppLanguage.Text(s);
             s = Typography.Safe(s);
+            f = Typography.FontFor(f, s);
             g.TextRenderingHint = f.SizeInPoints >= 14f ? System.Drawing.Text.TextRenderingHint.AntiAlias : System.Drawing.Text.TextRenderingHint.AntiAliasGridFit; // GDI takes its smoothing from this: grayscale, no colour fringes on see-through windows
+            s = AppLanguage.Text(s);
             TextRenderer.DrawText(g, s, Typography.FontFor(f, s), r, c, extra | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
         }
 

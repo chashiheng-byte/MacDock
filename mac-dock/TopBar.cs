@@ -89,6 +89,8 @@ namespace MacDock
 
         public MenuPopup(List<MenuEntry> entries, Point anchor, int barHeight, Action closed, int blurDivisor = 20, int bottomLimit = int.MaxValue)
         {
+            // Translate before measuring so Chinese labels get enough room and never clip at the menu edge.
+            foreach (MenuEntry entry in entries) if (entry != null && !entry.Separator) entry.Text = AppLanguage.Text(entry.Text);
             this.entries = entries;
             this.closed = closed;
             this.barHeight = barHeight;
@@ -109,7 +111,7 @@ namespace MacDock
             {
                 foreach (MenuEntry e in entries.Where(x => !x.Separator))
                 {
-                    textW = Math.Max(textW, g.MeasureString(e.Text, font).Width);
+                    textW = Math.Max(textW, g.MeasureString(e.Text, Typography.FontFor(font, e.Text)).Width);
                     if (!string.IsNullOrEmpty(e.Shortcut)) shortcutW = Math.Max(shortcutW, g.MeasureString(e.Shortcut, font).Width);
                 }
             }
@@ -866,7 +868,8 @@ namespace MacDock
             float x = 10 + px;
             for (int i = 0; i < names.Length; i++)
             {
-                float w = i == LogoMenu ? 18 + px : (float)Math.Round(g.MeasureString(names[i], i == AppMenu ? bold : regular, 1000, StringFormat.GenericTypographic).Width + 18 + px);
+                string shownName = i >= 2 ? AppLanguage.Text(names[i]) : names[i];
+                float w = i == LogoMenu ? 18 + px : (float)Math.Round(g.MeasureString(shownName, Typography.FontFor(i == AppMenu ? bold : regular, shownName), 1000, StringFormat.GenericTypographic).Width + 18 + px);
                 titleRects[i] = new RectangleF(x, 3, w, BarHeight - 7);
 
                 if (i == hoverTitle || i == openMenu)
@@ -877,7 +880,7 @@ namespace MacDock
                 }
 
                 if (i == LogoMenu) DrawWindowsLogo(g, x + 2 + px / 2f, 8, 14, white);
-                else g.DrawStringAA(names[i], i == AppMenu ? bold : regular, white,
+                else g.DrawStringAA(shownName, i == AppMenu ? bold : regular, white,
                     new RectangleF(x + 9 + px / 2f, 0, w, BaseHeight - 1), format);
                 x += w + 2;
             }
@@ -890,11 +893,11 @@ namespace MacDock
             var blocks = new Dictionary<string, Action>();
             blocks["clock"] = () =>
             {
-            string clock = DateTime.Now.ToString("ddd d MMM  h:mm tt");
+            string clock = DateTime.Now.ToString("ddd d MMM  h:mm tt", AppLanguage.DisplayCulture);
             float clockW = Typography.MeasureTabular(g, clock, regular);
             right -= clockW;
             Typography.DrawTabular(g, clock, regular, white, right, 0, BaseHeight - 1);
-            float dateW = Typography.MeasureTabular(g, DateTime.Now.ToString("ddd d MMM  "), regular);
+            float dateW = Typography.MeasureTabular(g, DateTime.Now.ToString("ddd d MMM  ", AppLanguage.DisplayCulture), regular);
             Action openDate = () =>
             {
                 if (!ClockOpensWindows) { TogglePanel("clock"); return; }

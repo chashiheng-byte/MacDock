@@ -78,7 +78,7 @@ namespace MacDock
             Bounds = screen;
             Cursor = windows ? Cursors.Hand : Cursors.Cross;
             DoubleBuffered = true;
-            Text = "MacDock screenshot picker";
+            Text = AppLanguage.Text("MacDock screenshot picker");
             AllowTransparency = true; // stays a layered window, so making it visible repaints nothing
             Opacity = 0;
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) systemScale = g.DpiX / 96f;

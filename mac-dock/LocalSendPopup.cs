@@ -177,10 +177,10 @@ namespace MacDock
 
             // header
             using (Font tf = Typography.Copy(13.5f, Weight.Semibold))
-                TextRenderer.DrawText(g, "Send with LocalSend", tf, new Rectangle(0, V(18), Width, V(28)), Txt, Panel, flagsC);
-            string what = files.Length == 1 ? Path.GetFileName(files[0].TrimEnd('\\')) : files.Length + (files.Any(Directory.Exists) ? " items" : " files");
+                DrawText(g, "Send with LocalSend", tf, new Rectangle(0, V(18), Width, V(28)), Txt, Panel, flagsC);
+            string what = files.Length == 1 ? Path.GetFileName(files[0].TrimEnd('\\')) : files.Length + (AppLanguage.IsChinese ? (files.Any(Directory.Exists) ? " 个项目" : " 个文件") : (files.Any(Directory.Exists) ? " items" : " files"));
             using (Font sf = Typography.Copy(10f))
-                TextRenderer.DrawText(g, what, sf, new Rectangle(V(24), V(48), Width - V(48), V(20)), Sub, Panel, flagsC);
+                DrawText(g, what, sf, new Rectangle(V(24), V(48), Width - V(48), V(20)), Sub, Panel, flagsC, false);
             bool anim3 = !sending && scanning;
             string st = sending ? message : (peers.Count == 0 ? "Searching for nearby devices" : (scanning ? "Scanning" : "Choose a device"));
             using (Font sf = Typography.Copy(10f))
@@ -194,7 +194,7 @@ namespace MacDock
                 if (i >= shown)
                 {
                     if (i == 0 && peers.Count == 0)
-                        using (Font sf = Typography.Copy(10f)) TextRenderer.DrawText(g, "Open LocalSend on the other device", sf, r, Sub, Panel, flagsC);
+                        using (Font sf = Typography.Copy(10f)) DrawText(g, "Open LocalSend on the other device", sf, r, Sub, Panel, flagsC);
                     continue;
                 }
                 LsPeer pr = peers[i];
@@ -208,7 +208,7 @@ namespace MacDock
                 string letter = string.IsNullOrEmpty(pr.Alias) ? "?" : pr.Alias.Substring(0, 1).ToUpperInvariant();
                 using (Font lf = Typography.Copy(11f, Weight.Semibold)) TextRenderer.DrawText(g, letter, lf, av, Color.White, Color.Transparent, flagsC);
                 int tx = av.Right + V(12);
-                using (Font nf = Typography.Copy(10.5f, Weight.Semibold)) TextRenderer.DrawText(g, pr.Alias, nf, new Rectangle(tx, r.Top + V(7), r.Right - tx - V(10), V(20)), nameC, rowBack, flagsL);
+                using (Font nf = Typography.Copy(10.5f, Weight.Semibold)) DrawText(g, pr.Alias, nf, new Rectangle(tx, r.Top + V(7), r.Right - tx - V(10), V(20)), nameC, rowBack, flagsL, false);
                 string sub = pr.Ip + (string.IsNullOrEmpty(pr.Model) ? "" : "  \u00B7  " + pr.Model);
                 using (Font sf = Typography.Copy(9.25f)) TextRenderer.DrawText(g, sub, sf, new Rectangle(tx, r.Top + V(26), r.Right - tx - V(10), V(18)), subC, rowBack, flagsL);
             }
@@ -222,6 +222,8 @@ namespace MacDock
         // Static text (centred, never shifts) whose colour gently pulses while a scan is running; no changing characters, so the layout is fixed.
         void DrawAnimated(Graphics g, string text, Font f, Rectangle r, Color fore, Color back, bool animate, int phase)
         {
+            text = AppLanguage.Text(text);
+            f = Typography.FontFor(f, text);
             Color c = fore;
             if (animate)
             {
@@ -230,6 +232,12 @@ namespace MacDock
                 text += "...";
             }
             TextRenderer.DrawText(g, text, f, r, c, back, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+
+        static void DrawText(Graphics g, string text, Font font, Rectangle bounds, Color fore, Color back, TextFormatFlags flags, bool localize = true)
+        {
+            if (localize) text = AppLanguage.Text(text);
+            TextRenderer.DrawText(g, text, Typography.FontFor(font, text), bounds, fore, back, flags);
         }
 
         void DrawPill(Graphics g, Rectangle r, string text, bool hot, bool primaryStyle)

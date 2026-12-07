@@ -59,7 +59,7 @@ namespace MacDock
         {
             Screen screen = owner != null ? Screen.FromControl(owner) : Screen.FromPoint(Cursor.Position);
             s = Dpi.Of(screen);
-            Text = "Colours";
+            Text = AppLanguage.Text("Colours");
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.None; KeyPreview = true;
             StartPosition = FormStartPosition.Manual;
             var size = new Size(P(Wide), P(Tall));

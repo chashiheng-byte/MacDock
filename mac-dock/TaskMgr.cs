@@ -1242,7 +1242,7 @@ namespace MacDock
             return fl;
         }
 
-        static int TextW(string s, Font f) { return TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width; }
+        static int TextW(string s, Font f) { s = AppLanguage.Text(s); f = Typography.FontFor(f, s); return TextRenderer.MeasureText(s, f, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width; }
 
         protected override void OnPaint(PaintEventArgs e)
         {

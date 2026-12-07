@@ -31,7 +31,7 @@ namespace MacDock
         // buttons: in reading order, the way out (Cancel, Close, OK) last; it answers Esc.
         public MacAlert(string title, string message, Bitmap icon, string[] buttons, int primary, int red)
         {
-            this.title = Typography.Safe(title); this.message = Typography.Safe(message);
+            this.title = AppLanguage.Text(Typography.Safe(title)); this.message = AppLanguage.Text(Typography.Safe(message));
             this.icon = icon; this.buttons = buttons; this.primary = primary; this.red = red;
             rects = new Rectangle[buttons.Length];
             Answer = buttons[buttons.Length - 1];

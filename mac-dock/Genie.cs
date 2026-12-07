@@ -604,7 +604,7 @@ namespace MacDock
         public GeniePreview()
         {
             AutoScaleMode = AutoScaleMode.None;
-            Text = "Genie preview";
+            Text = AppLanguage.Text("Genie preview");
             ShowIcon = false; MaximizeBox = false; MinimizeBox = false; TopMost = true; DoubleBuffered = true;
             Rectangle area = Screen.PrimaryScreen.WorkingArea;
             StartPosition = FormStartPosition.Manual;

@@ -37,7 +37,9 @@ namespace MacDock
                 {
                     int w = it.R.Width, h = it.R.Height;
                     if (w <= 0 || h <= 0) continue;
-                    string key = w + "," + h + "," + it.Fore.ToArgb() + "," + it.Back.ToArgb() + "," + (int)it.Flags + "," + f.Name + "," + f.Size + "," + (int)f.Style + "," + it.Text;
+                    string text = AppLanguage.Text(it.Text);
+                    Font drawFont = Typography.FontFor(f, text);
+                    string key = w + "," + h + "," + it.Fore.ToArgb() + "," + it.Back.ToArgb() + "," + (int)it.Flags + "," + drawFont.Name + "," + drawFont.Size + "," + (int)drawFont.Style + "," + text;
                     IntPtr bmp;
                     if (made.TryGetValue(key, out bmp)) { IntPtr was = SelectObject(mem, bmp); if (stock == IntPtr.Zero) stock = was; }
                     else
@@ -49,7 +51,7 @@ namespace MacDock
                         var held = new Held { Dc = mem };
                         // filled with the row's colour so ClearType blends against it
                         using (var back = Graphics.FromHdc(mem)) using (var b = new SolidBrush(it.Back)) back.FillRectangle(b, 0, 0, w, h);
-                        TextRenderer.DrawText(held, it.Text, f, new Rectangle(0, 0, w, h), it.Fore, it.Flags);
+                        TextRenderer.DrawText(held, text, drawFont, new Rectangle(0, 0, w, h), it.Fore, it.Flags);
                         made[key] = bmp;
                     }
                     BitBlt(dc, it.R.X - origin.X, it.R.Y - origin.Y, w, h, mem, 0, 0, 0x00CC0020);

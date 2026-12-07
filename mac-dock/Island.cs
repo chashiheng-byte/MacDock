@@ -692,9 +692,9 @@ namespace MacDock
                 if (cached && !IdleGhost)
                 {
                     // Well inside the corners and rim: painted after GDI+ in one pass with the content (BlendContent).
-                    float corner = radius * 1.3f + 2;
-                    solid = Rectangle.FromLTRB((int)Math.Ceiling((pill.Left + 3) * us), (int)Math.Ceiling((pill.Top + corner) * us),
-                        (int)Math.Floor((pill.Right - 3) * us), (int)Math.Floor((pill.Bottom - corner) * us));
+                    float innerCorner = radius * 1.3f + 2;
+                    solid = Rectangle.FromLTRB((int)Math.Ceiling((pill.Left + 3) * us), (int)Math.Ceiling((pill.Top + innerCorner) * us),
+                        (int)Math.Floor((pill.Right - 3) * us), (int)Math.Floor((pill.Bottom - innerCorner) * us));
                     solid.Intersect(pixels);
                     if (solid.Width <= 4 || solid.Height <= 4) solid = Rectangle.Empty;
                 }
@@ -702,9 +702,9 @@ namespace MacDock
                 shrinking = !cached && !IdleGhost && mode == Mode.Idle && !timerShape && curH > IdleH + 60;
                 if (shrinking)
                 {
-                    float corner = radius * 1.3f + 2;
-                    solid = Rectangle.FromLTRB((int)Math.Ceiling((pill.Left + 3) * us), (int)Math.Ceiling((pill.Top + Math.Max(corner, (float)IdleH + 4)) * us),
-                        (int)Math.Floor((pill.Right - 3) * us), (int)Math.Floor((pill.Bottom - corner) * us));
+                    float closeCorner = radius * 1.3f + 2;
+                    solid = Rectangle.FromLTRB((int)Math.Ceiling((pill.Left + 3) * us), (int)Math.Ceiling((pill.Top + Math.Max(closeCorner, (float)IdleH + 4)) * us),
+                        (int)Math.Floor((pill.Right - 3) * us), (int)Math.Floor((pill.Bottom - closeCorner) * us));
                     solid.Intersect(pixels);
                     if (solid.Width <= 4 || solid.Height <= 4) solid = Rectangle.Empty;
                 }

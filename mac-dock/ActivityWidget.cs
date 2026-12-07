@@ -294,7 +294,7 @@ namespace MacDock
             anchor = anchorAbove;
             sc = Math.Max(1f, Dpi.Of(new Rectangle(anchor, new Size(1, 1))));
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
-            Text = "MacDock Task Manager";
+            Text = AppLanguage.Text("MacDock Task Manager");
             target = Area(Small);
             Bounds = target;
             if (!LiveBlur.On) try

@@ -180,7 +180,7 @@ namespace MacDock
             AutoScaleMode = AutoScaleMode.None;
             TopMost = true;
             DoubleBuffered = true;
-            Text = "MacDock App Slide";
+            Text = AppLanguage.Text("MacDock App Slide");
             Bounds = bounds;
             vsync = new VsyncDriver(this, Step);
             guard.Tick += (s, e) =>

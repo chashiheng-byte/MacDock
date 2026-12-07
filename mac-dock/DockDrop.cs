@@ -151,7 +151,11 @@ namespace MacDock
                 done.WaitOne();
                 work.Join();
             }
-            if (code != 0 && code != 1223) MacBox.Show("Some items couldn't be " + (op.wFunc == 1 ? "moved" : "copied") + " (error 0x" + code.ToString("X") + ").");
+            if (code != 0 && code != 1223)
+            {
+                string action = AppLanguage.Text(op.wFunc == 1 ? "move" : "copy");
+                MacBox.Show(AppLanguage.Format("Some items couldn't {0} (error 0x{1}).", action, code.ToString("X")));
+            }
         }
 
         static void MakeLinks(string[] files, string folder)

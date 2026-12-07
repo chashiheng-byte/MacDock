@@ -65,7 +65,7 @@ namespace MacDock
             ShowInTaskbar = false;
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
-            Text = "MacDock island entry";
+            Text = AppLanguage.Text("MacDock island entry");
             Rectangle screen = TopBar.BarScreen().Bounds;
             int winW = (int)Math.Ceiling(canvasW * us), winH = (int)Math.Ceiling(canvasH * us);
             Bounds = new Rectangle(screen.Left + (screen.Width - winW) / 2, screen.Top, winW, winH);

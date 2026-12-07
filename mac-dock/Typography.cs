@@ -247,20 +247,30 @@ namespace MacDock
                 return r;
             }
         }
-        static readonly Dictionary<Font, Font> segoeTwin = new Dictionary<Font, Font>();
-        // The font to draw s with: f itself when its family has every glyph, else a Segoe UI twin of the same size and style.
+        static readonly Dictionary<string, Font> textFallbacks = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
+        static readonly string[] TextFallbackFaces = { "Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "Segoe UI" };
+        // Keep the chosen Latin face, but fall back to a Chinese-capable Windows font for missing CJK glyphs.
         public static Font FontFor(Font f, string s)
         {
             if (f == null || string.IsNullOrEmpty(s)) return f;
             s = EmojiFont.Without(s); // emoji drawn as pictures don't need a font that has them
             if (Covers(f.FontFamily.Name, s)) return f;
-            if (!Covers("Segoe UI", s)) return f;
-            lock (segoeTwin)
+            foreach (string face in TextFallbackFaces)
             {
-                Font t;
-                if (!segoeTwin.TryGetValue(f, out t)) segoeTwin[f] = t = new Font(SystemFamily("Segoe UI"), f.Size, f.Style, f.Unit);
-                return t;
+                if (string.Equals(face, f.FontFamily.Name, StringComparison.OrdinalIgnoreCase) || !Covers(face, s)) continue;
+                string key = f.FontFamily.Name + "|" + face + "|" + f.SizeInPoints + "|" + (int)f.Style;
+                lock (textFallbacks)
+                {
+                    Font twin;
+                    if (!textFallbacks.TryGetValue(key, out twin))
+                    {
+                        try { twin = new Font(SystemFamily(face), f.Size, f.Style, f.Unit); textFallbacks[key] = twin; }
+                        catch { continue; }
+                    }
+                    return twin;
+                }
             }
+            return f;
         }
 
         public static Font SystemFont(string name, float size, FontStyle style = FontStyle.Regular, GraphicsUnit unit = GraphicsUnit.Point)
@@ -355,12 +365,13 @@ namespace MacDock
         // All GDI+ text goes through these. With the default hint it comes out jagged on the dock's buffers and see-through
         // windows; grayscale anti-aliasing works on any surface. A hint the caller chose is kept.
         static void Smooth(Graphics g, Font f) { if (g.TextRenderingHint == TextRenderingHint.SystemDefault) g.TextRenderingHint = f != null && f.SizeInPoints >= 14f ? TextRenderingHint.AntiAlias : TextRenderingHint.AntiAliasGridFit; } // large text: unhinted, so curves have no stair steps
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, float x, float y) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, new PointF(x, y), null)) g.DrawString(s, f, b, x, y); }
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, PointF p) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, p, null)) g.DrawString(s, f, b, p); }
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, RectangleF r) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, r, null)) g.DrawString(s, f, b, r); }
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, float x, float y, StringFormat sf) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, new PointF(x, y), sf)) g.DrawString(s, f, b, x, y, sf); }
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, PointF p, StringFormat sf) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, p, sf)) g.DrawString(s, f, b, p, sf); }
-        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, RectangleF r, StringFormat sf) { Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, r, sf)) g.DrawString(s, f, b, r, sf); }
+        static string Local(string s) { return AppLanguage.Text(s); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, float x, float y) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, new PointF(x, y), null)) g.DrawString(s, f, b, x, y); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, PointF p) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, p, null)) g.DrawString(s, f, b, p); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, RectangleF r) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, r, null)) g.DrawString(s, f, b, r); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, float x, float y, StringFormat sf) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, new PointF(x, y), sf)) g.DrawString(s, f, b, x, y, sf); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, PointF p, StringFormat sf) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, p, sf)) g.DrawString(s, f, b, p, sf); }
+        public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, RectangleF r, StringFormat sf) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, r, sf)) g.DrawString(s, f, b, r, sf); }
 
         // Tight format: no extra padding, trimmed with an ellipsis, vertically centered.
         public static StringFormat Format(StringAlignment horizontal = StringAlignment.Near)

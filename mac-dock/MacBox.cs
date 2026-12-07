@@ -19,6 +19,8 @@ namespace MacDock
         {
             try
             {
+                text = AppLanguage.Text(text);
+                title = AppLanguage.Text(title);
                 DialogResult[] results = buttons == MessageBoxButtons.YesNo ? new[] { DialogResult.Yes, DialogResult.No }
                     : buttons == MessageBoxButtons.OKCancel ? new[] { DialogResult.OK, DialogResult.Cancel }
                     : buttons == MessageBoxButtons.YesNoCancel ? new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel }

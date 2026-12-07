@@ -19,6 +19,8 @@ namespace MacDock
         public static void DrawText(Graphics g, string text, Font font, Rectangle r, Color c, TextFormatFlags f)
         {
             if (string.IsNullOrEmpty(text) || r.Width <= 0 || r.Height <= 0) return;
+            text = AppLanguage.Text(text);
+            font = Typography.FontFor(font, text);
             // TextRenderer takes its anti-aliasing from this hint.
             var old = g.TextRenderingHint;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -31,6 +33,8 @@ namespace MacDock
         public static Size MeasureText(string text, Font font, Size box, TextFormatFlags f)
         {
             if (string.IsNullOrEmpty(text) || font == null) return Size.Empty;
+            text = AppLanguage.Text(text);
+            font = Typography.FontFor(font, text);
             var limit = new Size(box.Width == int.MaxValue ? 100000 : Math.Max(1, box.Width), box.Height <= 0 ? 100000 : box.Height);
             // An ellipsis flag would clamp the measured width to the box: measure the text itself.
             return TextRenderer.MeasureText(text, font, limit, Fix(f) & ~TextFormatFlags.EndEllipsis);

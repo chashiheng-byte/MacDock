@@ -511,7 +511,7 @@ namespace MacDock
 
         public SetRow(string label)
         {
-            Label = label;
+            Label = AppLanguage.Text(label);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
             BackColor = Color.Transparent;
             Height = SetCard.RowH;
@@ -1970,11 +1970,11 @@ namespace MacDock
             search.BackColor = SetUi.SearchFill;
             search.ForeColor = SetUi.Dim;
             Program.Mark = "SET search-font"; search.Font = Typography.Body(); Program.Mark = "SET search-done";
-            search.Text = "Search";
+            search.Text = AppLanguage.Text("Search");
             search.SetBounds(36, 0, searchHost.Width - 66, search.Height);
             search.Top = (searchHost.Height - search.Height) / 2 + 1;
             search.GotFocus += (s, e) => { if (searchPlaceholder) { search.Text = ""; search.ForeColor = SetUi.Text; searchPlaceholder = false; } };
-            search.LostFocus += (s, e) => { if (search.Text.Length == 0) FlushSearch(); if (search.Text.Length == 0) { searchPlaceholder = true; search.Text = "Search"; search.ForeColor = SetUi.Dim; } };
+            search.LostFocus += (s, e) => { if (search.Text.Length == 0) FlushSearch(); if (search.Text.Length == 0) { searchPlaceholder = true; search.Text = AppLanguage.Text("Search"); search.ForeColor = SetUi.Dim; } };
             // Results rebuild once typing pauses for a moment (a timer message waits behind queued keystrokes), not per key.
             searchTimer.Tick += (s, e) => FlushSearch();
             search.TextChanged += (s, e) => { if (!searchPlaceholder && !resettingSearch) { searchHost.Invalidate(); searchTimer.Stop(); searchTimer.Start(); } };
@@ -1982,7 +1982,7 @@ namespace MacDock
             searchHost.Controls.Add(search);
             SearchCaret.Attach(search);
             // The placeholder stays while the focused field is empty, as in System Settings.
-            searchHint = new Label { Text = "Search", AutoSize = false, Font = search.Font, ForeColor = SetUi.Dim, BackColor = SetUi.SearchFill, UseMnemonic = false, Visible = false, Cursor = Cursors.IBeam };
+            searchHint = new Label { Text = AppLanguage.Text("Search"), AutoSize = false, Font = search.Font, ForeColor = SetUi.Dim, BackColor = SetUi.SearchFill, UseMnemonic = false, Visible = false, Cursor = Cursors.IBeam };
             searchHint.MouseDown += (s, e) => search.Focus();
             searchHint.SetBounds(-2, -1, search.Width + 2, search.Height + 1); // a Label insets its text more than the field does
             search.Controls.Add(searchHint);
@@ -2011,10 +2011,10 @@ namespace MacDock
         void AddSidebarItems()
         {
             Action<string, string, string, Color> page = (key, name, glyph, color) =>
-                side.All.Add(new SetSide.Item { Kind = 0, Key = key, Name = name, Glyph = glyph, Color = color });
+                side.All.Add(new SetSide.Item { Kind = 0, Key = key, Name = AppLanguage.Text(name), Glyph = glyph, Color = color });
 
             side.All.Add(new SetSide.Item { Kind = 2, Name = ProfileName.Current(), Key = "Launcher settings", Glyph = Avatars.Initial() });
-            Action<string> section = name => side.All.Add(new SetSide.Item { Kind = 3, Name = name });
+            Action<string> section = name => side.All.Add(new SetSide.Item { Kind = 3, Name = AppLanguage.Text(name) });
             section("MacDock");
             page("general", "General", "", Color.FromArgb(142, 142, 147));
             page("appearance", "Appearance", "", Color.FromArgb(99, 99, 106));
@@ -2111,7 +2111,7 @@ namespace MacDock
         const double FadeMs = 100, PushMs = 200; // short, as in System Settings
         const float PushOld = 24; // how far the leaving page travels
 
-        string ShownTitle() { return current == "search" ? "Search results" : TitleOf(current); }
+        string ShownTitle() { return AppLanguage.Text(current == "search" ? "Search results" : TitleOf(current)); }
 
         bool Cover(Bitmap from)
         {
@@ -2737,7 +2737,7 @@ namespace MacDock
         void Head(string text)
         {
             var l = new CrispLabel();
-            l.Text = text; l.Tag = "head"; l.AutoSize = false; l.Height = 26; l.UseMnemonic = false;
+            l.Text = AppLanguage.Text(text); l.Tag = "head"; l.AutoSize = false; l.Height = 26; l.UseMnemonic = false;
             l.Font = Typography.Text(10.5f, Weight.Semibold); l.ForeColor = SetUi.Text; l.BackColor = SetUi.Content;
             Add(l);
         }
@@ -2745,7 +2745,7 @@ namespace MacDock
         Label Note(string text)
         {
             var l = new CrispLabel();
-            l.Text = text; l.Tag = "note"; l.AutoSize = false; l.UseMnemonic = false;
+            l.Text = AppLanguage.Text(text); l.Tag = "note"; l.AutoSize = false; l.UseMnemonic = false;
             l.Font = Typography.Caption(); l.ForeColor = SetUi.Dim; l.BackColor = SetUi.Content;
             Add(l);
             return l;
@@ -2759,7 +2759,7 @@ namespace MacDock
         {
             if (statusNote == null || statusNote.IsDisposed) return;
             statusNote.ForeColor = string.IsNullOrEmpty(text) ? SetUi.Dim : Color.FromArgb(255, 159, 10);
-            statusNote.Text = text ?? "";
+            statusNote.Text = AppLanguage.Text(text ?? "");
             Relayout();
         }
 
@@ -2925,7 +2925,7 @@ namespace MacDock
         {
             var row = new SetRow(label);
             var pk = new SetPicker();
-            pk.Options = options;
+            pk.Options = options == null ? null : options.Select(AppLanguage.Text).ToArray();
             pk.Index = index;
             pk.Enabled = index >= 0;
             int prev = index;
@@ -2942,7 +2942,7 @@ namespace MacDock
                     {
                         if (pk.IsDisposed) return;
                         pk.Enabled = true;
-                        if (!ok) { prev = old; pk.Index = old; SetStatus(failMsg); }
+                        if (!ok) { prev = old; pk.Index = old; SetStatus(AppLanguage.Text(failMsg)); }
                         else SetStatus("");
                     });
                 });
@@ -3248,7 +3248,7 @@ namespace MacDock
             if (n < 0) { MacBox.Show(err, "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             IconChoice.Changed();
             BuildPage("icons");
-            MacBox.Show("Installed " + n + " icon(s). They show for apps whose name matches a file name.", "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MacBox.Show(AppLanguage.Format("Installed {0} icon(s). They show for apps whose name matches a file name.", n), "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         void DoRestore()
@@ -3280,7 +3280,7 @@ namespace MacDock
                             item.Key.ExtractToFile(item.Value, true);
                         }
                         HotkeyHook.Reload();
-                        if (MacBox.Show("Restored " + plan.Count + " file(s). Your previous files were saved to\n" + safety + "\n\nRestart MacDock now to apply everything?", "MacDock", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                        if (MacBox.Show(AppLanguage.Format("Restored {0} file(s). Your previous files were saved to\n{1}\n\nRestart MacDock now to apply everything?", plan.Count, safety), "MacDock", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
                             SetUi.RestartApp();
                         else ApplyTheme(SetUi.WantDark());
                     }
@@ -3349,6 +3349,25 @@ namespace MacDock
             switch (key)
             {
                 case "general":
+                    Head("Language");
+                    c = NewCard();
+                    PickerRow(c, "Settings language", new[] { "English", "Chinese (Simplified)" }, AppLanguage.IsChinese ? 1 : 0, i =>
+                    {
+                        SetCfg.Set("language", i == 1 ? "zh-CN" : "en", false);
+                        AppLanguage.Reload();
+                        OnUi(() =>
+                        {
+                            searchHint.Text = AppLanguage.Text("Search");
+                            if (searchPlaceholder) search.Text = AppLanguage.Text("Search");
+                            side.All.Clear();
+                            AddSidebarItems();
+                            side.Invalidate();
+                            BuildPage(current);
+                            foreach (Form form in Application.OpenForms) if (!form.IsDisposed) form.Invalidate(true);
+                        });
+                        return true;
+                    }, "Could not save settings.");
+                    Note("Choose the language used by MacDock's settings.");
                     Head("Startup");
                     c = NewCard();
                     Toggle(c, "Open MacDock at login", SetUi.GetAutostart(), SetUi.SetAutostart);
@@ -4069,7 +4088,7 @@ namespace MacDock
             if (Query.Length == 0) return;
             resettingSearch = true;
             searchPlaceholder = !search.Focused;
-            search.Text = searchPlaceholder ? "Search" : "";
+            search.Text = searchPlaceholder ? AppLanguage.Text("Search") : "";
             search.ForeColor = searchPlaceholder ? SetUi.Dim : SetUi.Text;
             resettingSearch = false;
             side.Filter(null);

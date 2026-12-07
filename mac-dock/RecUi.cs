@@ -341,7 +341,7 @@ namespace MacDock
             sc = Dpi.Of(Screen.PrimaryScreen);
             font = FontAt(10f, sc);
             Cursor = windows ? Cursors.Hand : Cursors.Cross;
-            Text = "MacDock recording picker";
+            Text = AppLanguage.Text("MacDock recording picker");
             if (windows) Find();
             else
             {

@@ -126,7 +126,7 @@ namespace MacDock
         // Nothing runs unless the person clicks Yes (No is the default button).
         internal static void Offer(string file, string version, string sha)
         {
-            if (MacBox.Show("MacDock " + version + " is downloaded and its checksum matches.\n\n" + file + "\n\nInstall it now? Your pins and settings are kept.",
+            if (MacBox.Show(AppLanguage.Format("MacDock {0} is downloaded and its checksum matches.\n\n{1}\n\nInstall it now? Your pins and settings are kept.", version, file),
                 "MacDock Update", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2, (MessageBoxOptions)0x40000) != DialogResult.Yes) return;
             if (!Matches(file, sha)) throw new Exception("the installer changed after it was checked");
             Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });

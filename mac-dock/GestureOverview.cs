@@ -94,7 +94,7 @@ namespace MacDock
             TopMost = true;
             KeyPreview = true;
             DoubleBuffered = true;
-            Text = "MacDock Mission Control";
+            Text = AppLanguage.Text("MacDock Mission Control");
             Bounds = DockForm.DockScreen.Bounds;
             vsync = new VsyncDriver(this, Step);
             guard.Tick += (s, e) => { if (driven && Environment.TickCount - lastDrive > 1500) Settle(prog > 0.5); };

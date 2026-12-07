@@ -100,7 +100,7 @@ namespace MacDock
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) sc = Math.Max(1f, g.DpiX / 96f);
             font = Typography.Text(10.5f); small = Typography.Text(8.5f); title = Typography.Text(10f, Weight.Semibold);
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true;
-            Text = "MacDock AI Apps";
+            Text = AppLanguage.Text("MacDock AI Apps");
             BackColor = Back; DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
             int rows = Math.Max(1, (AiApps.List().Count + 3) / 4);

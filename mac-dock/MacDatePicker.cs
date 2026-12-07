@@ -99,7 +99,8 @@ namespace MacDock
 
         void Say(Graphics g, string text, Font f, Color c, Rectangle r)
         {
-            TextRenderer.DrawText(g, Typography.Safe(text), f, r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            text = AppLanguage.Text(Typography.Safe(text));
+            TextRenderer.DrawText(g, text, Typography.FontFor(f, text), r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -111,14 +112,15 @@ namespace MacDock
             Color soft = Theme.Light ? Color.FromArgb(120, 120, 126) : Color.FromArgb(150, 150, 156);
             Color wash = Color.FromArgb(Theme.Light ? 20 : 32, Theme.Light ? Color.Black : Color.White);
             g.Clear(back);
-            TextRenderer.DrawText(g, month.ToString("MMMM yyyy"), Typography.Heading(), new Point(P(14), P(11)), ink);
+            CultureInfo dateCulture = AppLanguage.IsChinese ? CultureInfo.GetCultureInfo("zh-CN") : CultureInfo.CurrentCulture;
+            TextRenderer.DrawText(g, month.ToString("MMMM yyyy", dateCulture), Typography.Heading(), new Point(P(14), P(11)), ink);
             foreach (var arrow in new[] { Prev, Next })
             {
                 if (arrow.Contains(mouse)) using (var b = new SolidBrush(wash)) g.FillEllipse(b, arrow);
                 Say(g, arrow == Prev ? "‹" : "›", Typography.Heading(), ink, arrow);
             }
             DateTime first = First;
-            for (int i = 0; i < 7; i++) Say(g, first.AddDays(i).ToString("ddd").Substring(0, 1), Typography.Label(), soft, new Rectangle(Day(i).X, P(36), P(30), P(20)));
+            for (int i = 0; i < 7; i++) Say(g, first.AddDays(i).ToString("ddd", dateCulture).Substring(0, 1), Typography.Label(), soft, new Rectangle(Day(i).X, P(36), P(30), P(20)));
             for (int n = 0; n < 42; n++)
             {
                 DateTime d = first.AddDays(n);

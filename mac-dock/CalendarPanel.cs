@@ -23,7 +23,7 @@ namespace MacDock
         {
             get
             {
-                int first = (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+                int first = (int)AppLanguage.DisplayCulture.DateTimeFormat.FirstDayOfWeek;
                 return calMonth.AddDays(-(((int)calMonth.DayOfWeek - first + 7) % 7));
             }
         }
@@ -36,14 +36,14 @@ namespace MacDock
             if (calMonth == default(DateTime)) { calDay = DateTime.Today; calMonth = new DateTime(calDay.Year, calDay.Month, 1); }
             var rows = new List<PanelRow> { new PanelRow { Kind = RowKind.Month, Tall = 66 + CalWeeks * 34 }, PanelRow.Separator() };
             DateTime next = calDay.AddDays(1);
-            rows.Add(PanelRow.Header((calDay == DateTime.Today ? "Today  ·  " : "") + calDay.ToString("dddd, d MMMM")));
+            rows.Add(PanelRow.Header((calDay == DateTime.Today ? "Today  ·  " : "") + calDay.ToString("dddd, d MMMM", AppLanguage.DisplayCulture)));
             int shown = 0;
             string holiday = Holidays.NameOn(calDay);
             if (holiday != null) { rows.Add(new PanelRow { Kind = RowKind.Event, Tall = 40, Text = holiday, Sub = "Holiday  ·  All day", Tint = CalRed }); shown++; }
             foreach (CalEvent e in calEvents)
             {
                 if (shown >= 6 || !(e.Start < next && (e.End > calDay || e.Start >= calDay))) continue;
-                string when = e.AllDay ? "All day" : e.Start.Date < calDay ? "Until " + e.End.ToString("t") : e.Start.ToString("t") + " – " + e.End.ToString("t");
+                string when = e.AllDay ? "All day" : e.Start.Date < calDay ? "Until " + e.End.ToString("t", AppLanguage.DisplayCulture) : e.Start.ToString("t", AppLanguage.DisplayCulture) + " – " + e.End.ToString("t", AppLanguage.DisplayCulture);
                 var row = new PanelRow { Kind = RowKind.Event, Tall = 40, Text = e.Title, Sub = when, Tint = CalendarView.EventColour(e) };
                 string join = e.JoinUrl;
                 if (join != null)
@@ -106,7 +106,7 @@ namespace MacDock
             r.Hits.Clear();
             Rectangle rc = r.Rect;
             int bar = Sx(34), dow = Sx(20), rh = Sx(34), d = Sx(26);
-            DrawCalendarText(g, calMonth.ToString("MMMM yyyy"), semibold, text, new RectangleF(rc.Left + 6, rc.Top, rc.Width - Sx(90), bar), StringAlignment.Near);
+            DrawCalendarText(g, calMonth.ToString("MMMM yyyy", AppLanguage.DisplayCulture), semibold, text, new RectangleF(rc.Left + 6, rc.Top, rc.Width - Sx(90), bar), StringAlignment.Near);
 
             // chevron.left, today (circle.fill), chevron.right
             for (int i = 0; i < 3; i++)
@@ -126,7 +126,7 @@ namespace MacDock
 
             DateTime start = CalGridStart;
             float cw = rc.Width / 7f;
-            var names = CultureInfo.CurrentCulture.DateTimeFormat;
+            var names = AppLanguage.DisplayCulture.DateTimeFormat;
             for (int i = 0; i < 7; i++)
                 DrawCalendarText(g, names.GetShortestDayName(start.AddDays(i).DayOfWeek).Substring(0, 1), header, muted, new RectangleF(rc.Left + i * cw, rc.Top + bar + Sx(4), cw, dow), StringAlignment.Center);
             int top = rc.Top + bar + dow + Sx(8);
