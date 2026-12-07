@@ -267,11 +267,7 @@ namespace MacDock
             int height = Math.Max(Height, v.Full.Bottom + Gutter);
             v.Others = new Surface(Width, Height);
             using (Graphics g = v.Others.Begin())
-            {
                 g.DrawImageUnscaled(content, 0, 0);
-                g.CompositingMode = CompositingMode.SourceCopy;
-                g.FillRectangle(Brushes.Transparent, v.Card);
-            }
             if (height != Height)
             {
                 Height = height;
@@ -300,11 +296,7 @@ namespace MacDock
                     RenderContent();
                     v.Others.Clear(new Rectangle(0, 0, v.Others.Width, v.Others.Height));
                     using (Graphics g = v.Others.Begin())
-                    {
                         g.DrawImageUnscaled(content, 0, 0);
-                        g.CompositingMode = CompositingMode.SourceCopy;
-                        g.FillRectangle(Brushes.Transparent, v.Card);
-                    }
                 }
                 v.Mini.Clear(new Rectangle(0, 0, v.Mini.Width, v.Mini.Height));
                 mediaBare = true;
@@ -423,9 +415,7 @@ namespace MacDock
             // The other tiles slide down a little and fade; their blur leaves once they are faint.
             float others = Unit01(1 - k * 1.8);
             List<GlassShape> shapes = playerShapes; shapes.Clear();
-            if (others > 0.4f)
-                foreach (GlassShape s in glassShapes)
-                    if (Math.Abs(s.Rect.X - v.Card.X) > 2 || Math.Abs(s.Rect.Y - v.Card.Y) > 2) shapes.Add(s);
+            if (others > 0.4f) shapes.AddRange(glassShapes);
             shapes.Add(new GlassShape(RectangleF.Inflate(card, -0.5f, -0.5f), radius));
             LiveBlur.Set(this, shapes);
             LiveBlur.Transform(this, 1, 0, 0, 0);
@@ -491,7 +481,8 @@ namespace MacDock
         void MediaGlass()
         {
             MediaView v = media;
-            float radius = Sx(CcLayout.CardRadius);
+            bool light = Theme.Light;
+            float radius = Sx(24);
             v.Glass = new Surface(v.Full.Width + 2 * ShadowPad, v.Full.Height + 2 * ShadowPad);
             var rc = new Rectangle(ShadowPad, ShadowPad, v.Full.Width, v.Full.Height);
             var rf = new RectangleF(rc.Left + 0.5f, rc.Top + 0.5f, rc.Width - 1, rc.Height - 1);
@@ -500,15 +491,22 @@ namespace MacDock
             {
                 MediaPrepare(g);
                 CcShadow.Paint(g, rc, radius);
-                using (var tint = new SolidBrush(TileTint(backdrop != null || LiveBlur.On)))
+                bool blurred = backdrop != null || LiveBlur.On;
+                using (var tint = new SolidBrush(UnifiedGlassFill(blurred)))
                     g.FillPath(tint, path);
-                if (GlassRim.On) GlassRim.Draw(g, rf, radius, PanelRow.Scale, true);
-                else using (var rim = new Pen(Color.FromArgb(46, 255, 255, 255), 1f)) g.DrawPath(rim, path);
+                using (var sheen = new LinearGradientBrush(rc, Color.FromArgb(light ? 44 : 18, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                    g.FillPath(sheen, path);
+                if (!GlassRim.Around(g, rc, radius, light ? 0.85f : 0.9f, PanelRow.Scale))
+                    using (var rimBrush = new LinearGradientBrush(rc, Color.FromArgb(light ? 165 : 74, 255, 255, 255), Color.FromArgb(light ? 72 : 20, 255, 255, 255), LinearGradientMode.Vertical))
+                    using (var rim = new Pen(rimBrush, 1f)) g.DrawPath(rim, path);
+                if (light)
+                    using (var outer = new Pen(Color.FromArgb(28, 0, 0, 0), 1f))
+                        g.DrawPath(outer, path);
             }
             v.Tint = new Surface(v.Full.Width, v.Full.Height);
             using (Graphics g = v.Tint.Begin())
             using (GraphicsPath path = Layered.RoundedRect(new RectangleF(1, 1, v.Full.Width - 2, v.Full.Height - 2), radius - 1))
-            using (var tint = new SolidBrush(Color.FromArgb(44, TileTint(true))))
+            using (var tint = new SolidBrush(light ? Color.FromArgb(14, 255, 255, 255) : Color.FromArgb(18, 16, 18, 24)))
             {
                 MediaPrepare(g);
                 g.FillPath(tint, path);
@@ -559,9 +557,9 @@ namespace MacDock
                 else
                 {
                     bool light = Theme.Light;
-                    using (var b = new SolidBrush(Color.FromArgb(light ? 40 : 52, light ? Color.Black : Color.White))) g.FillPath(b, path);
+                    using (var b = new SolidBrush(Color.FromArgb(light ? 26 : 44, light ? Color.Black : Color.White))) g.FillPath(b, path);
                     float s = box.Width / 44f;
-                    using (var b = new SolidBrush(Color.FromArgb(150, light ? Color.Black : Color.White)))
+                    using (var b = new SolidBrush(Color.FromArgb(170, light ? Color.Black : Color.White)))
                     using (var pen = new Pen(b.Color, 2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {   // music.note
                         float cx = box.Width / 2f, cy = box.Height / 2f;
@@ -613,7 +611,7 @@ namespace MacDock
             bool list = v.ListGoal > 0;
             if (list && v.Devices == null) v.Devices = new Surface(v.Full.Width, v.Full.Height);
             v.Hits.Clear(); v.Scrub = v.Volume = Rectangle.Empty;
-            Color fg = Theme.Light ? Color.FromArgb(28, 28, 30) : Color.White, dim = Color.FromArgb(160, fg);
+            Color fg = Theme.Light ? Color.FromArgb(24, 24, 28) : Color.White, dim = Color.FromArgb(Theme.Light ? 155 : 190, fg);
             Rectangle f = v.Full;
             using (Graphics g = (list ? v.Devices : v.Body).Begin())
             {

@@ -12,8 +12,19 @@ namespace MacDock
 {
     static class ToastMirror
     {
-        // "notif-style": island, banner or both. Unset follows the older "toast-banners" switch (off = Island).
-        public static string Style { get { return SetCfg.Get("notif-style") ?? (SetCfg.GetBool("toast-banners", false) ? "banner" : "island"); } }
+        // "notif-style": island, banner or both. Defaults to "both" so app notifications always appear as macOS top-right
+        // banners out of the box (while keeping the Island alert); explicit user settings are always respected.
+        public static string Style
+        {
+            get
+            {
+                string s = SetCfg.Get("notif-style");
+                if (!string.IsNullOrEmpty(s)) return s;
+                string legacy = SetCfg.Get("toast-banners");
+                if (!string.IsNullOrEmpty(legacy)) return SetCfg.GetBool("toast-banners", true) ? "banner" : "island";
+                return "both";
+            }
+        }
         public static bool On { get { return Style != "island"; } } // banners wanted
 
         // The toast's buttons as { label, link }. Windows lets another app run only the ones that are links;
@@ -120,13 +131,26 @@ namespace MacDock
                 int i = buttonAreas.FindIndex(r => r.Contains(at));
                 if (press != null && i < 0) return;
                 string link = i < 0 ? null : buttons[i][1];
+                Action act = open_;
+                Action<int> onPress = press;
+                Leave(); // dismiss immediately on UI thread so clicks feel instant
                 try
                 {
-                    if (press != null) press(i);
-                    else if (link == null) open_();
-                    else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link) { UseShellExecute = true });
+                    if (onPress != null) onPress(i);
+                    else if (link == null) act();
+                    else
+                    {
+                        var th = new System.Threading.Thread(() =>
+                        {
+                            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link) { UseShellExecute = true }); }
+                            catch (Exception ex2) { Program.Log("banner link: " + ex2); }
+                        }) { IsBackground = true };
+                        th.SetApartmentState(System.Threading.ApartmentState.STA);
+                        th.Start();
+                    }
                 }
                 catch (Exception ex) { Program.Log("banner: " + ex); }
+                return;
             }
             Leave();
         }

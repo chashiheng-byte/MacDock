@@ -22,7 +22,10 @@ namespace MacDock
 
         bool ListView { get { return panelStyle && (search.Length > 0 || ListSetting); } }
         bool Sectioned { get { return panelStyle && search.Length == 0 && openFolder == null && category == "All"; } }
-        int PanelRadius { get { return panelStyle ? Px(26) : 28; } }
+        bool LightPanel { get { return false; } } // unified Dock-style translucent frosted glass in both light and dark themes
+        Color PanelText { get { return Color.FromArgb(250, 246, 248, 255); } }
+        Color PanelMuted { get { return Color.FromArgb(175, 224, 228, 240); } }
+        int PanelRadius { get { return panelStyle ? Px(28) : 28; } }
 
         Font nameFont, chipFont, headFont;
         static Font PixelFont(float px, Weight weight)
@@ -31,11 +34,12 @@ namespace MacDock
             using (var b = new Bitmap(1, 1)) dpi = b.VerticalResolution;
             return Typography.Text(px * 72f / Math.Max(72f, dpi), weight);
         }
-        Font NameFont { get { return !panelStyle ? titleFont : nameFont ?? (nameFont = PixelFont(14f * S, Weight.Regular)); } }
-        Font ChipFont { get { return !panelStyle ? titleFont : chipFont ?? (chipFont = PixelFont(14.5f * S, Weight.Medium)); } }
-        Font HeadFont { get { return headFont ?? (headFont = PixelFont(27f * S, Weight.Regular)); } }
+        Font NameFont { get { return !panelStyle ? titleFont : nameFont ?? (nameFont = PixelFont(13.2f * S, Weight.Regular)); } }
+        Font ChipFont { get { return !panelStyle ? titleFont : chipFont ?? (chipFont = PixelFont(13.5f * S, Weight.Medium)); } }
+        Font HeadFont { get { return headFont ?? (headFont = PixelFont(16.5f * S, Weight.Regular)); } }
 
-        Rectangle HeaderRect { get { Rectangle pn = PanelRect; return new Rectangle(pn.Left, pn.Top, pn.Width, Px(60)); } }
+        Rectangle HeaderRect { get { Rectangle pn = PanelRect; return new Rectangle(pn.Left, pn.Top, pn.Width, Px(68)); } }
+        Rectangle SearchBoxRect { get { Rectangle h = HeaderRect; int padX = Px(22), bh = Px(40); return new Rectangle(h.Left + padX, h.Top + (h.Height - bh) / 2 + Px(2), SortRect.Left - h.Left - padX - Px(12), bh); } }
 
         // ---------- sections and layout ----------
 
@@ -60,10 +64,10 @@ namespace MacDock
         {
             Rectangle area = ContentArea;
             bool list = ListView;
-            int width = list ? PanelRect.Width - Px(28) : Px(856);
-            int left = list ? PanelRect.Left + Px(14) : PanelRect.Left + Px(20);
+            int width = list ? PanelRect.Width - Px(36) : PanelRect.Width - Px(44);
+            int left = list ? PanelRect.Left + Px(18) : PanelRect.Left + Px(22);
             columns = list ? 1 : 7;
-            int cw = width / columns, ch = Px(list ? 46 : 111), icon = Px(list ? 32 : 66), gap = Px(18);
+            int cw = width / columns, ch = Px(list ? 48 : 112), icon = Px(list ? 32 : 66), gap = Px(20);
             dividers.Clear();
             pinBand = Rectangle.Empty;
             int y = area.Top, col = 0, section = int.MinValue;
@@ -139,7 +143,7 @@ namespace MacDock
             int x = icon.Right + Px(18), side = Px(230);
             g.DrawStringAA(shown, font, white, new Rectangle(x, cell.Top, cell.Right - x - side, cell.Height), format);
             string kind = t.Folder != null ? "Folder" : t.IsFile ? "File" : AppCategories.Of(t.Target, t.Name);
-            using (var dim = new SolidBrush(Color.FromArgb(150, 255, 255, 255)))
+            using (var dim = new SolidBrush(PanelMuted))
             {
                 format.Alignment = StringAlignment.Far;
                 g.DrawStringAA(kind, Typography.FontFor(NameFont, kind), dim, new Rectangle(cell.Right - side, cell.Top, side - Px(48), cell.Height), format);
@@ -151,102 +155,112 @@ namespace MacDock
             using (GraphicsPath p = Layered.RoundedRect(pn, PanelRadius))
             {
                 if (deskBlur != null) using (var blurred = new TextureBrush(deskBlur, WrapMode.Clamp)) g.FillPath(blurred, p);
-                using (var tint = new SolidBrush(deskBlur != null || LiveBlur.On ? PanelTint : Color.FromArgb(240, 30, 28, 34))) g.FillPath(tint, p);
+                // Same liquid frosted glass recipe as the Dock pill (MacDock.cs DrawDock).
+                Color baseFill = deskBlur != null || LiveBlur.On
+                    ? PanelTint
+                    : Color.FromArgb(228, 34, 40, 52);
+                using (var tint = new SolidBrush(baseFill)) g.FillPath(tint, p);
+                using (var sheen = new LinearGradientBrush(pn, Color.FromArgb(38, 255, 255, 255), Color.FromArgb(8, 255, 255, 255), LinearGradientMode.Vertical))
+                    g.FillPath(sheen, p);
             }
         }
 
-        // A lit edge: bright along the top, fading down the sides, with a faint return at the bottom.
+        // Same frosted glass rim as the Dock pill.
         void DrawRim(Graphics g)
         {
             Rectangle pn = PanelRect;
-            if (GlassRim.Around(g, pn, panelStyle ? PanelRadius : 28, 1f, panelStyle ? Px(1000) / 1000f : 1f)) return;
-            if (!panelStyle)
-            {
-                using (GraphicsPath rp = Layered.RoundedRect(pn, 28))
-                using (var rim = new Pen(Color.FromArgb(46, 255, 255, 255))) g.DrawPath(rim, rp);
-                return;
-            }
-            var rf = new RectangleF(pn.Left + 0.5f, pn.Top + 0.5f, pn.Width - 1, pn.Height - 1);
-            using (GraphicsPath rp = Layered.RoundedRect(rf, PanelRadius))
-            using (var light = new LinearGradientBrush(new Rectangle(pn.Left, pn.Top - 1, pn.Width, pn.Height + 2), Color.White, Color.White, LinearGradientMode.Vertical))
-            {
-                light.InterpolationColors = new ColorBlend
-                {
-                    Colors = new[] { Color.FromArgb(135, 255, 255, 255), Color.FromArgb(48, 255, 255, 255), Color.FromArgb(34, 255, 255, 255), Color.FromArgb(80, 255, 255, 255) },
-                    Positions = new[] { 0f, 0.18f, 0.82f, 1f }
-                };
-                using (var pen = new Pen(light, 1.2f)) g.DrawPath(pen, rp);
-            }
+            int radius = panelStyle ? PanelRadius : 28;
+            if (GlassRim.Around(g, pn, radius, 1f, panelStyle ? S : 1f)) return;
+            var rf = new RectangleF(pn.Left + 0.5f, pn.Top + 0.5f, pn.Width - 1f, pn.Height - 1f);
+            using (GraphicsPath rp = Layered.RoundedRect(rf, radius))
+            using (var rimBrush = new LinearGradientBrush(pn, Color.FromArgb(96, 255, 255, 255), Color.FromArgb(28, 255, 255, 255), LinearGradientMode.Vertical))
+            using (var rim = new Pen(rimBrush, 1f))
+                g.DrawPath(rim, rp);
         }
 
-        // Title row: Applications glyph and name, or the magnifier, the typed text and its completion while searching.
+        // Refined Spotlight-style frosted search pill + circular "..." action button.
         void DrawPanelHeader(Graphics g)
         {
             Rectangle h = HeaderRect;
-            float s = S, cy = h.Top + h.Height / 2f;
+            Rectangle box = SearchBoxRect;
+            float s = S, cy = box.Top + box.Height / 2f;
             SmoothingMode old = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             bool empty = search.Length == 0;
-            float gx = h.Left + 35 * s;
-            using (var pen = new Pen(Color.FromArgb(185, 255, 255, 255), 2.4f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+
+            // Search capsule plate.
+            using (GraphicsPath bp = Layered.RoundedRect(box, box.Height / 2f))
             {
-                if (empty)
-                {
-                    float k = 26f * s / 530f;
-                    g.DrawLine(pen, gx - 207 * k, cy + 220 * k, gx + 48 * k, cy - 220 * k);
-                    g.DrawLine(pen, gx + 213 * k, cy + 220 * k, gx - 52 * k, cy - 220 * k);
-                    g.DrawLine(pen, gx - 262 * k, cy + 105 * k, gx + 263 * k, cy + 105 * k);
-                }
-                else
-                {
-                    g.DrawEllipse(pen, gx - 12 * s, cy - 12 * s, 19 * s, 19 * s);
-                    g.DrawLine(pen, gx + 4.5f * s, cy + 4.5f * s, gx + 12 * s, cy + 12 * s);
-                }
+                Color pillBg = LightPanel
+                    ? (empty ? Color.FromArgb(158, 255, 255, 255) : Color.FromArgb(215, 255, 255, 255))
+                    : (empty ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(38, 255, 255, 255));
+                Color pillRim = LightPanel
+                    ? (empty ? Color.FromArgb(28, 20, 26, 40) : Color.FromArgb(145, 10, 132, 255))
+                    : (empty ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(150, 10, 132, 255));
+                using (var fill = new SolidBrush(pillBg)) g.FillPath(fill, bp);
+                using (var rim = new Pen(pillRim, empty ? 1f : 1.35f)) g.DrawPath(rim, bp);
             }
-            int tx = h.Left + Px(66), right = h.Right - Px(70);
-            string shown = empty ? "Applications" : Typography.Safe(search);
+
+            // Magnifier icon inside the left side of the search pill.
+            float gx = box.Left + 21f * s;
+            Color glyphColor = !empty
+                ? Color.FromArgb(255, 10, 132, 255)
+                : (LightPanel ? Color.FromArgb(150, 56, 62, 78) : Color.FromArgb(180, 230, 236, 250));
+            using (var pen = new Pen(glyphColor, 1.9f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                float r = 6.2f * s;
+                g.DrawEllipse(pen, gx - r, cy - r - 0.8f * s, r * 2f, r * 2f);
+                g.DrawLine(pen, gx + r * 0.72f, cy + r * 0.72f - 0.8f * s, gx + r * 1.45f, cy + r * 1.45f - 0.8f * s);
+            }
+
+            int tx = box.Left + Px(40), right = box.Right - Px(14);
+            string shown = empty ? AppLanguage.Text("Search Applications...") : Typography.Safe(search);
             Font font = Typography.FontFor(HeadFont, shown);
-            var line = new RectangleF(tx, h.Top, right - tx, h.Height);
+            var line = new RectangleF(tx, box.Top, Math.Max(20, right - tx), box.Height);
             using (var fmt = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
-            using (var ink = new SolidBrush(empty ? Color.FromArgb(135, 255, 255, 255) : Color.White))
+            using (var ink = new SolidBrush(empty ? PanelMuted : PanelText))
             {
                 fmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
                 g.DrawStringAA(shown, font, ink, line, fmt);
                 float typed = empty ? 0 : Math.Min(line.Width, g.MeasureString(shown, font, 2000, fmt).Width);
-                caretBox = h; caretCx = tx + typed + (empty ? 0 : 1);
-                caretRect = Rectangle.Intersect(new Rectangle((int)caretCx - 6, h.Top + Px(14), 12, h.Height - Px(28)), new Rectangle(0, 0, surface.Width, surface.Height));
+                caretBox = box; caretCx = tx + typed + (empty ? 0 : 1.5f);
+                caretRect = Rectangle.Intersect(new Rectangle((int)caretCx - 6, box.Top + Px(8), 12, box.Height - Px(16)), new Rectangle(0, 0, surface.Width, surface.Height));
                 Tile top = !empty && tiles.Count > 0 ? tiles[Math.Max(0, Math.Min(tiles.Count - 1, selected))] : null;
                 if (top != null)
                 {
                     string name = Typography.Safe(top.Shown);
                     bool prefix = name.StartsWith(shown, StringComparison.CurrentCultureIgnoreCase);
-                    string rest = (prefix ? name.Substring(shown.Length) : " – " + name) + " — Open";
+                    string rest = (prefix ? name.Substring(shown.Length) : " – " + name) + " — " + AppLanguage.Text("Open");
                     Font rf = Typography.FontFor(HeadFont, rest);
-                    float x = tx + typed + 3 * s, w = Math.Min(right - x, g.MeasureString(rest, rf, 2000, fmt).Width);
-                    if (w > 30 * s)
+                    float x = tx + typed + 4 * s, w = Math.Min(right - Px(34) - x, g.MeasureString(rest, rf, 2000, fmt).Width);
+                    if (w > 24 * s)
                     {
-                        using (GraphicsPath p = Layered.RoundedRect(new RectangleF(x, cy - 18 * s, w + 8 * s, 36 * s), 8 * s))
-                        using (var plate = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+                        using (GraphicsPath p = Layered.RoundedRect(new RectangleF(x, cy - 12 * s, w + 10 * s, 24 * s), 7 * s))
+                        using (var plate = new SolidBrush(LightPanel ? Color.FromArgb(20, 10, 132, 255) : Color.FromArgb(46, 255, 255, 255)))
                             g.FillPath(plate, p);
                         fmt.Trimming = StringTrimming.EllipsisCharacter;
-                        using (var dim = new SolidBrush(Color.FromArgb(185, 255, 255, 255)))
-                            g.DrawStringAA(rest, rf, dim, new RectangleF(x + 4 * s, h.Top, w + 2, h.Height), fmt);
+                        using (var dim = new SolidBrush(PanelMuted))
+                            g.DrawStringAA(rest, rf, dim, new RectangleF(x + 5 * s, box.Top, w + 2, box.Height), fmt);
                     }
                     if (top.Icon == null) CachedIcon(top);
-                    if (top.Icon != null) g.DrawImage(IconGlass.Of(top.Icon), h.Right - Px(54), (int)(cy - 16 * s), Px(32), Px(32));
-                }
-                else
-                {
-                    Rectangle dots = SortRect;
-                    float d = 4.4f * s, mx = dots.Left + dots.Width / 2f, my = dots.Top + dots.Height / 2f;
-                    using (var b = new SolidBrush(Color.FromArgb(215, 255, 255, 255)))
-                        for (int i = -1; i <= 1; i++) g.FillEllipse(b, mx + i * 7.5f * s - d / 2, my - d / 2, d, d);
+                    if (top.Icon != null) g.DrawImage(IconGlass.Of(top.Icon), box.Right - Px(32), (int)(cy - 12 * s), Px(24), Px(24));
                 }
             }
+
+            // Circular frosted "..." button on the right of the search pill.
+            Rectangle dots = SortRect;
+            using (var btnFill = new SolidBrush(LightPanel ? Color.FromArgb(18, 20, 26, 40) : Color.FromArgb(28, 255, 255, 255)))
+            using (var btnRim = new Pen(LightPanel ? Color.FromArgb(24, 20, 26, 40) : Color.FromArgb(40, 255, 255, 255), 1f))
+            {
+                g.FillEllipse(btnFill, dots);
+                g.DrawEllipse(btnRim, dots);
+            }
+            float d = 3.8f * s, mx = dots.Left + dots.Width / 2f, my = dots.Top + dots.Height / 2f;
+            using (var b = new SolidBrush(LightPanel ? Color.FromArgb(190, 44, 50, 66) : Color.FromArgb(220, 255, 255, 255)))
+                for (int i = -1; i <= 1; i++) g.FillEllipse(b, mx + i * 6.5f * s - d / 2, my - d / 2, d, d);
+
             try { if (caretPatch != null) caretPatch.Dispose(); caretPatch = caretRect.Width > 0 && caretRect.Height > 0 ? surface.Bitmap.Clone(caretRect, System.Drawing.Imaging.PixelFormat.Format32bppPArgb) : null; } catch { caretPatch = null; }
             DrawCaretMark(g, caretBox, caretCx);
-            using (var rule = new Pen(Color.FromArgb(48, 255, 255, 255)))
-                g.DrawLine(rule, h.Left + Px(20), h.Bottom, h.Right - Px(20), h.Bottom);
             g.SmoothingMode = old;
         }
 

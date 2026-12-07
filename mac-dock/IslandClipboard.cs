@@ -383,7 +383,7 @@ namespace MacDock
             }
             g.Restore(clip);
             float fy = pill.Top + y + 6 + Math.Min(used, limit), bh = 24 * Ds;
-            g.DrawStringAA(clips.Count > rows ? clips.Count + " items  ·  scroll" : "Click to copy  ·  drag out", nameFont, gray,
+            g.DrawStringAA(clips.Count > rows ? AppLanguage.Format("{0} items  ·  scroll", clips.Count) : "Click to copy  ·  drag out", nameFont, gray,
                 new RectangleF(pill.Left + 22, fy, pill.Width - 140 * Ds, bh), fmt);
             DrawBtn(g, pill, pill.Right - 14, fy + bh / 2f, 76 * Ds, "Clear all", alpha, ClipClearUnpinned);
         }

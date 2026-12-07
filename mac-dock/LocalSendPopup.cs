@@ -82,7 +82,7 @@ namespace MacDock
             if (Visible) Location = new Point(center.X - w / 2, center.Y - h / 2);
             Rectangle foot = new Rectangle(V(20), h - V(54), w - V(40), V(36));
             cancelRect = new Rectangle(foot.Right - V(96), foot.Top, V(96), foot.Height);
-            int pw; using (Font pf = Typography.Copy(10f, Weight.Semibold)) pw = Math.Max(TextRenderer.MeasureText("Scanning...", pf, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width, TextRenderer.MeasureText("Rescan", pf, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width) + V(32); // sized from the widest label so the text always fits
+            int pw; using (Font pf = Typography.Copy(10f, Weight.Semibold)) pw = Math.Max(SetText.MeasureText("Scanning...", pf, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width, SetText.MeasureText("Rescan", pf, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width) + V(32); // sized from the widest label so the text always fits
             rescanRect = new Rectangle(foot.Left, foot.Top, pw, foot.Height);
             phoneRect = Rectangle.FromLTRB(rescanRect.Right + V(10), foot.Top, cancelRect.Left - V(10), foot.Bottom);
         }
@@ -206,11 +206,11 @@ namespace MacDock
                 Rectangle av = new Rectangle(r.Left + V(10), r.Top + (r.Height - d) / 2, d, d);
                 using (var br = new LinearGradientBrush(av, Color.FromArgb(120, 170, 255), Color.FromArgb(40, 100, 230), 90f)) g.FillEllipse(br, av);
                 string letter = string.IsNullOrEmpty(pr.Alias) ? "?" : pr.Alias.Substring(0, 1).ToUpperInvariant();
-                using (Font lf = Typography.Copy(11f, Weight.Semibold)) TextRenderer.DrawText(g, letter, lf, av, Color.White, Color.Transparent, flagsC);
+                using (Font lf = Typography.Copy(11f, Weight.Semibold)) TextRenderer.DrawText(g, letter, Typography.FontFor(lf, letter), av, Color.White, Color.Transparent, flagsC);
                 int tx = av.Right + V(12);
                 using (Font nf = Typography.Copy(10.5f, Weight.Semibold)) DrawText(g, pr.Alias, nf, new Rectangle(tx, r.Top + V(7), r.Right - tx - V(10), V(20)), nameC, rowBack, flagsL, false);
                 string sub = pr.Ip + (string.IsNullOrEmpty(pr.Model) ? "" : "  \u00B7  " + pr.Model);
-                using (Font sf = Typography.Copy(9.25f)) TextRenderer.DrawText(g, sub, sf, new Rectangle(tx, r.Top + V(26), r.Right - tx - V(10), V(18)), subC, rowBack, flagsL);
+                using (Font sf = Typography.Copy(9.25f)) DrawText(g, sub, sf, new Rectangle(tx, r.Top + V(26), r.Right - tx - V(10), V(18)), subC, rowBack, flagsL, false);
             }
 
             // footer buttons

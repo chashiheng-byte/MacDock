@@ -524,7 +524,7 @@ namespace MacDock
 
         TaskMgr()
         {
-            Text = "Activity Monitor";
+            Text = AppLanguage.Text("Activity Monitor");
             MacWindow.Unify(this); FormBorderStyle = FormBorderStyle.Sizable; // the native Windows title bar (minimize, maximize, close) stays on top
             StartPosition = FormStartPosition.CenterScreen;
             ShowInTaskbar = true;
@@ -661,8 +661,14 @@ namespace MacDock
         {
             if (!closeNow && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None) && Visible && WindowState != FormWindowState.Minimized)
             {
+                if (closing) { closeNow = true; base.OnFormClosing(e); return; } // a second click on X always closes immediately
                 e.Cancel = true;
-                if (!closing) { closing = true; tick.Stop(); StartAnim(false); }
+                closing = true;
+                tick.Stop();
+                var guard = new System.Windows.Forms.Timer { Interval = 650 };
+                guard.Tick += (s, a) => { guard.Dispose(); if (!IsDisposed && !closeNow) { closeNow = true; Close(); } };
+                guard.Start();
+                StartAnim(false);
                 return;
             }
             base.OnFormClosing(e);
@@ -855,8 +861,8 @@ namespace MacDock
         {
             if (r == null) return "Select a process first.";
             if (r.Pid < 0) return "This is not a process.";
-            if (r.Pid <= 4 || r.Session == 0 || r.Pid == Process.GetCurrentProcess().Id) return "“" + r.Name + "” is a system process and can't be quit.";
-            foreach (string n in protectedNames) if (string.Equals(r.Name, n, StringComparison.OrdinalIgnoreCase)) return "“" + r.Name + "” is needed by Windows or MacDock and can't be quit.";
+            if (r.Pid <= 4 || r.Session == 0 || r.Pid == Process.GetCurrentProcess().Id) return AppLanguage.Format("“{0}” is a system process and can't be quit.", r.Name);
+            foreach (string n in protectedNames) if (string.Equals(r.Name, n, StringComparison.OrdinalIgnoreCase)) return AppLanguage.Format("“{0}” is needed by Windows or MacDock and can't be quit.", r.Name);
             return null;
         }
 
@@ -905,11 +911,11 @@ namespace MacDock
                 using (Process p = Process.GetProcessById(pid))
                 {
                     if (force) p.Kill();
-                    else if (!p.CloseMainWindow()) msg = "“" + nm + "” has no window to close. Use Force Quit to end it.";
+                    else if (!p.CloseMainWindow()) msg = AppLanguage.Format("“{0}” has no window to close. Use Force Quit to end it.", nm);
                 }
             }
             catch (ArgumentException) { }
-            catch (Win32Exception) { msg = "Windows didn't allow ending “" + nm + "”."; }
+            catch (Win32Exception) { msg = AppLanguage.Format("Windows didn't allow ending “{0}”.", nm); }
             catch (InvalidOperationException) { }
             catch (Exception ex) { msg = ex.Message; }
             sheetText = null; Invalidate(); if (msg != null) Alert(msg, "", "OK"); else Poll();
@@ -1229,8 +1235,14 @@ namespace MacDock
         // GDI text (TextRenderer): measures and draws alike, so nothing is clipped. GDI has no alpha, so the colour is blended onto the window colour.
         void Draw(Graphics g, string s, Font f, Color c, RectangleF r, StringFormat sf)
         {
+            if (string.IsNullOrEmpty(s)) return;
+            s = AppLanguage.Text(s);
+            f = Typography.FontFor(f, s);
             Color solid = Over(BackColor, c);
+            var old = g.TextRenderingHint;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             TextRenderer.DrawText(g, s, f, Rectangle.Round(r), solid, TextFlags(s, sf));
+            g.TextRenderingHint = old;
         }
 
         static TextFormatFlags TextFlags(string s, StringFormat sf)
@@ -1247,7 +1259,7 @@ namespace MacDock
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(BackColor);
             // while only the list moves, the toolbar and footer are left as they are, which keeps each frame short
             bool listOnly = sheetText == null && tableR.Contains(e.ClipRectangle);
@@ -1398,7 +1410,7 @@ namespace MacDock
                 BufferedGraphicsManager.Current.MaximumBuffer = new Size(tableR.Width + 1, tableR.Height + 1);
             BufferedGraphics tb = BufferedGraphicsManager.Current.Allocate(real, tableR);
             g = tb.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit; g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.Clear(BackColor);
             Font bf = Typography.Body(); int loaded = 0; bool more = false;
             int first = Math.Max(0, (int)(scroll / RowH)), lastRow = Math.Min(view.Count - 1, (int)((scroll + tableR.Height) / RowH));

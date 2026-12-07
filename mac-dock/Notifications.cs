@@ -34,6 +34,7 @@ namespace MacDock
         public string Attribution;     // the small site line of a web toast ("web.whatsapp.com"), if any
         public string PhoneName;       // the phone it came from, if it is a phone notification
         public List<string[]> Actions; // banner buttons (ToastMirror.cs)
+        public IntPtr WindowHandle;    // source window handle for local shell-flash / IM notifications
     }
 
     sealed class MediaInfo

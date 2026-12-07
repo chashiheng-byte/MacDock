@@ -35,7 +35,7 @@ namespace MacDock
             this.icon = icon; this.buttons = buttons; this.primary = primary; this.red = red;
             rects = new Rectangle[buttons.Length];
             Answer = buttons[buttons.Length - 1];
-            Text = title; // for screen readers and the window list
+            Text = this.title; // for screen readers and the window list
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; KeyPreview = true;
             StartPosition = FormStartPosition.Manual; AutoScaleMode = AutoScaleMode.None;
             Screen screen = Screen.FromPoint(Cursor.Position);

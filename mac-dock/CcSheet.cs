@@ -291,7 +291,7 @@ namespace MacDock
             {
                 string id = m[0];
                 bool on = active == id;
-                string sub = !on ? null : until.HasValue ? "Until " + until.Value.ToShortTimeString() : "On";
+                string sub = !on ? null : until.HasValue ? AppLanguage.Format("Until {0}", AppLanguage.FormatTime(until.Value)) : "On";
                 PanelRow mode = PanelRow.Item(m[1], sub, on, null);
                 mode.Glyph = m[2];
                 press(mode, on ? null : id, null);

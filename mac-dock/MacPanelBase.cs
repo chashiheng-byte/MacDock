@@ -32,7 +32,7 @@ namespace MacDock
             bool real = form != null && !form.IsDisposed && form.Visible && form.Width > 200 && form.Opacity > 0.05 && SystemInformation.VirtualScreen.IntersectsWith(form.Bounds);
             Screen screen = real ? Screen.FromControl(form) : Screen.FromPoint(Cursor.Position);
             s = Math.Min(Dpi.Of(screen), Math.Min(screen.WorkingArea.Width / (float)width, screen.WorkingArea.Height / (float)height));
-            Text = title;
+            Text = AppLanguage.Text(title);
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; AutoScaleMode = AutoScaleMode.None; KeyPreview = true;
             TopMost = !real || form.TopMost;
             StartPosition = FormStartPosition.Manual;

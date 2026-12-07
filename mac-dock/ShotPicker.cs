@@ -199,7 +199,7 @@ namespace MacDock
             using (Graphics g = CreateGraphics())
                 foreach (ChipBox c in chips)
                 {
-                    c.R = new Rectangle(0, 0, (int)g.MeasureString(c.Text, font).Width + Px(20), h);
+                    c.R = new Rectangle(0, 0, (int)g.MeasureStringAA(c.Text, font).Width + Px(20), h);
                     if (used > 0 && used + c.R.Width > max) { rows.Add(new List<ChipBox>()); used = 0; }
                     rows[rows.Count - 1].Add(c);
                     used += c.R.Width + gap;
@@ -548,7 +548,7 @@ namespace MacDock
             Rectangle main = Main;
             string tip = windows ? "Click a window  \u00B7  Alt-click: no shadow  \u00B7  Esc cancels" : held ? "Return captures  \u00B7  drag to move or resize  \u00B7  arrows nudge  \u00B7  Esc cancels"
                 : Adjust ? "Drag to select, then Return  \u00B7  Esc cancels" : "Drag to select, release to capture  \u00B7  Esc cancels";
-            int tw = (int)g.MeasureString(tip, font).Width + Px(28);
+            int tw = (int)g.MeasureStringAA(tip, font).Width + Px(28);
             Pill(g, new Rectangle(main.Left + (main.Width - tw) / 2, main.Bottom - Px(188), tw, Px(26)), tip, false, font);
             if (!windows)
                 foreach (ChipBox c in chips) Pill(g, c.R, c.Text, c.Lit, font);

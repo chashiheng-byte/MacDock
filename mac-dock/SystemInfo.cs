@@ -183,10 +183,29 @@ namespace MacDock
             if (ui == null) return;
             ui.Post(_ =>
             {
-                History = PhoneLink.Merge(History);
+                History = ShellNotices.Merge(PhoneLink.Merge(History));
                 if (popup != null) { Unread++; if (Arrived != null) Arrived(popup); }
                 if (Changed != null) Changed();
             }, null);
+        }
+
+        // Local desktop notifications (e.g. Weixin/WeChat/QQ taskbar flash or IM popup) delivered on the UI thread.
+        public static void PushLocal(NotificationInfo popup)
+        {
+            if (popup == null) return;
+            Action deliver = () =>
+            {
+                History = ShellNotices.Merge(History);
+                Unread++;
+                if (Arrived != null) Arrived(popup);
+                if (Changed != null) Changed();
+            };
+            if (ui != null) ui.Post(_ => deliver(), null);
+            else
+            {
+                DockForm d = DockForm.Instance;
+                if (d != null && d.IsHandleCreated) d.BeginInvoke(deliver);
+            }
         }
 
         public static void PhoneClear() { PhoneLink.ForgetAll(); PhoneChanged(null); }
@@ -194,6 +213,7 @@ namespace MacDock
         public static void ClearAll()
         {
             PhoneLink.ForgetAll();
+            ShellNotices.ForgetAll();
             NotificationFeed.DismissAll(); // before the poll can re-read Windows' database and bring them back
             History = new List<NotificationInfo>();
             Unread = 0;
@@ -201,14 +221,42 @@ namespace MacDock
             if (Changed != null) Changed();
         }
 
-        // Dismisses one notification (swipe). Windows' own copy is left alone: its ids differ from the listener's.
+        // Dismisses one notification (swipe or click). Windows' own copy is left alone: its ids differ from the listener's.
         public static void Remove(NotificationInfo n)
         {
-            if (n.Id < 0) PhoneLink.Forget(n.Id); // phone entries live in memory only
+            if (n == null) return;
+            if (ShellNotices.Owns(n.Id)) ShellNotices.Forget(n.Id);
+            else if (n.Id < 0) PhoneLink.Forget(n.Id); // phone entries live in memory only
             else NotificationFeed.Dismiss(n.Id);
             var next = new List<NotificationInfo>(History);
-            next.RemoveAll(x => x.Id == n.Id);
+            int removed = next.RemoveAll(x => x.Id == n.Id);
             History = next;
+            if (removed > 0 && Unread > 0) Unread = Math.Max(0, Unread - removed);
+            if (History.Count == 0) Unread = 0;
+            if (Changed != null) Changed();
+        }
+
+        // Clears unread count and matching entries for an app when the user clicks its notification banner or opens it.
+        public static void MarkAppRead(string app, string appId)
+        {
+            var next = new List<NotificationInfo>(History);
+            int removed = 0;
+            for (int i = next.Count - 1; i >= 0; i--)
+            {
+                NotificationInfo x = next[i];
+                bool match = (!string.IsNullOrEmpty(appId) && string.Equals(x.AppId, appId, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrEmpty(app) && string.Equals(x.App, app, StringComparison.OrdinalIgnoreCase));
+                if (!match) continue;
+                if (ShellNotices.Owns(x.Id)) ShellNotices.Forget(x.Id);
+                else if (x.Id < 0) PhoneLink.Forget(x.Id);
+                else NotificationFeed.Dismiss(x.Id);
+                next.RemoveAt(i);
+                removed++;
+            }
+            History = next;
+            if (next.Count == 0) Unread = 0;
+            else if (removed > 0) Unread = Math.Max(0, Math.Min(next.Count, Unread - removed));
+            else if (Unread > 0) Unread = Math.Max(0, Unread - 1);
             if (Changed != null) Changed();
         }
 
@@ -219,6 +267,7 @@ namespace MacDock
                 List<NotificationInfo> added;
                 List<NotificationInfo> all = NotificationFeed.Poll(out added);
                 MediaInfo media = MediaFeed.Poll();
+                foreach (NotificationInfo n in added) ShellNotices.NoteToast(n.App, n.AppId);
 
                 // Only wake the UI thread when something actually changed.
                 List<NotificationInfo> shown = History.Where(x => x.Id >= 0).ToList();
@@ -232,7 +281,7 @@ namespace MacDock
                 {
                     ui.Post(_ =>
                     {
-                        History = PhoneLink.Merge(all.Where(x => !NotificationFeed.IsDismissed(x))); // a poll in flight may predate a dismissal
+                        History = ShellNotices.Merge(PhoneLink.Merge(all.Where(x => !NotificationFeed.IsDismissed(x)))); // a poll in flight may predate a dismissal
                         Media = media;
                         foreach (NotificationInfo n in added)
                         {

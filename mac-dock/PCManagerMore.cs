@@ -126,7 +126,7 @@ namespace MacDock
             {
                 string[] there = folders.Where(d => !Blocked(d) && Directory.Exists(d) && (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0).ToArray();
                 if (there.Length == 0) return;
-                kinds.Add(new PcJunk { Name = name, Note = Running(running) ? "Quit " + running[0] + " first. Skipped while it is open" : note, Folders = there, MinAgeHours = 168, Apps = running, Cache = true, YourCall = true });
+                kinds.Add(new PcJunk { Name = name, Note = Running(running) ? AppLanguage.Format("Quit {0} first. Skipped while it is open", running[0]) : note, Folders = there, MinAgeHours = 168, Apps = running, Cache = true, YourCall = true });
             };
             add("Gradle and Cargo caches", "Downloaded again by the next build, which will be slow", new[] { "java", "cargo" }, new[] { Path.Combine(home, @".gradle\caches"), Path.Combine(home, @".cargo\registry\cache") });
             add("Maven and NuGet packages", "Downloaded again. Packages you installed by hand are lost", new[] { "java", "devenv" }, new[] { Path.Combine(home, @".m2\repository"), Path.Combine(home, @".nuget\packages") });
@@ -164,7 +164,7 @@ namespace MacDock
         {
             if (Mapping)
             {
-                l.Add(new Item { Title = "Measuring " + map.Root.Path, Sub = map.Seen.ToString("N0") + " files", Sweep = true, Bar = 0, Button = "Cancel", Run = () => { map.Cancel = true; map = null; Invalidate(); } });
+                l.Add(new Item { Title = AppLanguage.Format("Measuring {0}", map.Root.Path), Sub = AppLanguage.Format("{0} files", map.Seen.ToString("N0")), Sweep = true, Bar = 0, Button = "Cancel", Run = () => { map.Cancel = true; map = null; Invalidate(); } });
                 return;
             }
             if (at == null)
@@ -174,7 +174,7 @@ namespace MacDock
                 {
                     VolumeRow v = each;
                     if (!CanClean(v.Root)) continue;
-                    l.Add(new Item { Title = v.Title, Sub = Size_(v.Used) + " used of " + Size_(v.Total), Bar = v.Fraction, Button = "Map", Run = () => MapDrive(v.Root) });
+                    l.Add(new Item { Title = v.Title, Sub = AppLanguage.Format("{0} used of {1}", Size_(v.Used), Size_(v.Total)), Bar = v.Fraction, Button = "Map", Run = () => MapDrive(v.Root) });
                 }
                 return;
             }
@@ -192,7 +192,7 @@ namespace MacDock
                     Button = r.Dir != null ? "Open" : "Show", Run = r.Dir != null ? (Action)(() => Into(r.Dir)) : () => Reveal(full)
                 });
             }
-            if (here.RestCount > 0) l.Add(new Item { Title = here.RestCount.ToString("N0") + " smaller files", Value = Size_(here.Rest) });
+            if (here.RestCount > 0) l.Add(new Item { Title = AppLanguage.Format("{0} smaller files", here.RestCount.ToString("N0")), Value = Size_(here.Rest) });
         }
 
         // ---------- games not played lately ----------
@@ -207,7 +207,7 @@ namespace MacDock
                 PcGame2 g = each;
                 l.Add(new Item
                 {
-                    Title = g.Name, Sub = g.Played == DateTime.MinValue ? "No play recorded" : "Last played " + g.Played.ToLocalTime().ToString("d MMM yyyy"),
+                    Title = g.Name, Sub = g.Played == DateTime.MinValue ? "No play recorded" : AppLanguage.Format("Last played {0}", AppLanguage.FormatDateYmdShort(g.Played.ToLocalTime())),
                     Value = Size_(g.Size), Button = "Uninstall", Run = () => UninstallGame(g)
                 });
             }
@@ -215,7 +215,7 @@ namespace MacDock
 
         void UninstallGame(PcGame2 g)
         {
-            if (!Sure("Uninstall “" + g.Name + "”?", "Steam opens and does the uninstall (" + Size_(g.Size) + "). Saves kept only on this PC may be lost.", "Open Steam")) return;
+            if (!Sure(AppLanguage.Format("Uninstall “{0}”?", g.Name), AppLanguage.Format("Steam opens and does the uninstall ({0}). Saves kept only on this PC may be lost.", Size_(g.Size)), "Open Steam")) return;
             try { Process.Start("steam://uninstall/" + g.Id); status = "Finish in Steam, then press F5."; }
             catch (Exception ex) { Program.Log(ex); status = "Steam couldn't be opened."; }
             Invalidate();

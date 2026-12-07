@@ -18,7 +18,30 @@ namespace MacDock
         [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
         [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+
+        // Avoids cross-process PrintWindow deadlocks/stalls when a window is busy, hung, or mid-close.
+        static bool SafeToCapture(IntPtr hwnd)
+        {
+            if (!IsWindow(hwnd) || IsHungAppWindow(hwnd)) return false;
+            IntPtr r;
+            return SendMessageTimeout(hwnd, 0, IntPtr.Zero, IntPtr.Zero, 0x0002 /*SMTO_ABORTIFHUNG*/, 40, out r) != IntPtr.Zero;
+        }
+
+        // Returns an independent copy of the cached snapshot for a window (caller disposes), or null if none.
+        public static Bitmap CopyShot(IntPtr hwnd)
+        {
+            lock (shots)
+            {
+                Bitmap s;
+                if (!shots.TryGetValue(hwnd, out s) || s == null) s = Load(hwnd);
+                if (s == null) return null;
+                try { return new Bitmap(s); } catch { return null; }
+            }
+        }
 
         static readonly Dictionary<IntPtr, Bitmap> shots = new Dictionary<IntPtr, Bitmap>();
         static readonly Dictionary<IntPtr, Bitmap> composed = new Dictionary<IntPtr, Bitmap>();
@@ -68,10 +91,13 @@ namespace MacDock
         public static void Capture(IntPtr hwnd) { Capture(hwnd, false); }
         static void Capture(IntPtr hwnd, bool quiet)
         {
+            // Never contend with a mouse click/close or drag in progress during quiet background snapshots.
+            if (quiet && (GetAsyncKeyState(0x01) & 0x8000) != 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
+                    if (!SafeToCapture(hwnd)) return;
                     RECT r; if (!GetWindowRect(hwnd, out r)) return;
                     int w = r.Right - r.Left, h = r.Bottom - r.Top;
                     if (w < 40 || h < 40 || w > 10000 || h > 10000) { if (!quiet) Program.Log("MINDOCK capture: window already minimized, keeping the last snapshot"); return; }

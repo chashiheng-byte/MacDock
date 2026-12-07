@@ -159,7 +159,11 @@ namespace MacDock
                 l.Add(new Item
                 {
                     Key = "d" + v.Root, Sweep = scanning, Title = v.Title, Bar = v.Fraction, Warn = v.Fraction > 0.9,
-                    Sub = scanning ? "Scanning…  " + SeenText() + " files" : Size_(v.Free) + " free of " + Size_(v.Total) + (can ? "" : "  ·  not cleaned here"),
+                    Sub = scanning
+                        ? AppLanguage.Format("Scanning…  {0} files", SeenText())
+                        : can
+                            ? AppLanguage.Format("{0} free of {1}", Size_(v.Free), Size_(v.Total))
+                            : AppLanguage.Format("{0} free of {1}  ·  not cleaned here", Size_(v.Free), Size_(v.Total)),
                     Button = !can ? null : scanning ? "Cancel" : "Scan",
                     Run = !can ? (Action)null : () => { if (scanning) { disk.Cancel = true; disk = null; Invalidate(); } else ScanDisk(v.Root); }
                 });
@@ -181,7 +185,7 @@ namespace MacDock
             }
             // safest first, then the biggest
             var best = s.Groups.OrderBy(g => g.Bin ? 2 : g.Name.StartsWith("Old installers") ? 1 : 0).ThenByDescending(g => g.Bytes).Take(3).ToList();
-            if (best.Count > 0) l.Add(Head("Recommended for " + s.Root));
+            if (best.Count > 0) l.Add(Head(AppLanguage.Format("Recommended for {0}", s.Root)));
             foreach (PcGroup each in best)
             {
                 PcGroup g = each;
@@ -189,17 +193,17 @@ namespace MacDock
                 l.Add(new Item { Key = "rec" + s.Root + g.Name, Title = g.Name, Sub = risk, Warn = g.Bin, Value = Size_(g.Bytes), Button = "Clean", Run = () => { foreach (PcGroup x in s.Groups) x.Picked = x == g; CleanDisk(s); } });
             }
             if (s.Groups.Count > 0) l.Add(Head("Everything found"));
-            if (s.Groups.Count == 0) l.Add(new Item { Title = "Nothing to clean on " + s.Root });
+            if (s.Groups.Count == 0) l.Add(new Item { Title = AppLanguage.Format("Nothing to clean on {0}", s.Root) });
             else
             {
-                l.Add(new Item { Title = "Selected: " + Size_(s.Groups.Where(g => g.Picked).Sum(g => g.Bytes)), Button = "Clean", Run = () => CleanDisk(s) });
+                l.Add(new Item { Title = AppLanguage.Format("Selected: {0}", Size_(s.Groups.Where(g => g.Picked).Sum(g => g.Bytes))), Button = "Clean", Run = () => CleanDisk(s) });
                 foreach (PcGroup each in s.Groups)
                 {
                     PcGroup g = each;
                     l.Add(new Item { Key = s.Root + g.Name, Title = g.Name, Sub = g.Note, Value = Size_(g.Bytes), Check = g.Picked, Flip = () => { if (Busy) return; g.Picked = !g.Picked; Invalidate(); } });
                 }
             }
-            if (s.Large.Count > 0) l.Add(Head("Largest files on " + s.Root));
+            if (s.Large.Count > 0) l.Add(Head(AppLanguage.Format("Largest files on {0}", s.Root)));
             foreach (PcFile each in s.Large)
             {
                 PcFile f = each;
@@ -215,15 +219,15 @@ namespace MacDock
             {
                 VolumeRow v = each;
                 if (v.Fraction > 0.85 && CanClean(v.Root) && (disk == null || disk.Root != v.Root))
-                    tips.Add(new Item { Key = "t" + v.Root, Title = v.Title + " is almost full", Sub = "Only " + Size_(v.Free) + " free. Scan it to see what takes the room", Button = "Scan", Run = () => ScanDisk(v.Root) });
+                    tips.Add(new Item { Key = "t" + v.Root, Title = AppLanguage.Format("{0} is almost full", v.Title), Sub = AppLanguage.Format("Only {0} free. Scan it to see what takes the room", Size_(v.Free)), Button = "Scan", Run = () => ScanDisk(v.Root) });
             }
             long safe = junk == null ? 0 : junk.Where(j => j.Recommended).Sum(j => j.Bytes);
-            if (safe > 50L << 20) tips.Add(new Item { Title = "Clear " + Size_(safe) + " of temporary files and caches", Sub = "Safe to remove; they are rebuilt when needed", Button = "Review", Run = () => Go(2) });
+            if (safe > 50L << 20) tips.Add(new Item { Title = AppLanguage.Format("Clear {0} of temporary files and caches", Size_(safe)), Sub = "Safe to remove; they are rebuilt when needed", Button = "Review", Run = () => Go(2) });
             if (disk != null && disk.Done)
             {
                 PcScan s = disk;
                 List<PcFile> stale = s.Large.Where(f => File.Exists(f.Path) && File.GetLastWriteTimeUtc(f.Path) < DateTime.UtcNow.AddDays(-180)).ToList();
-                if (stale.Count > 0) tips.Add(new Item { Title = "Review " + stale.Count + " large files unchanged for 6 months", Sub = Size_(stale.Sum(f => f.Size)) + ". Listed under " + s.Root + " above; move them or delete ones you don't need" });
+                if (stale.Count > 0) tips.Add(new Item { Title = AppLanguage.Format("Review {0} large files unchanged for 6 months", stale.Count), Sub = AppLanguage.Format("{0}. Listed under {1} above; move them or delete ones you don't need", Size_(stale.Sum(f => f.Size)), s.Root) });
             }
             if (!PcData.StorageSenseOn) tips.Add(new Item { Title = "Turn on Storage Sense", Sub = "Windows then cleans temporary files by itself", Button = "Settings", Run = () => Settings_("ms-settings:storagesense") });
             l.Add(Head("Recommendations"));
@@ -253,12 +257,12 @@ namespace MacDock
             if (Busy) return;
             List<PcGroup> picked = s.Groups.Where(g => g.Picked).ToList();
             if (picked.Count == 0) { status = "Nothing selected to clean."; Invalidate(); return; }
-            string text = string.Join(", ", picked.Select(g => g.Name + " (" + Size_(g.Bytes) + ")").ToArray()) + " on " + s.Root + ".";
-            if (picked.Any(g => !g.Bin)) text += " Files go to the Recycle Bin; any too big for it are deleted for good.";
-            if (picked.Any(g => g.Bin)) text += " The Recycle Bin on this drive is emptied: this can't be undone.";
-            if (!Sure("Clean " + s.Root + "?", text, "Clean")) return;
+            string text = AppLanguage.Format("{0} on {1}.", string.Join(", ", picked.Select(g => AppLanguage.Text(g.Name) + " (" + Size_(g.Bytes) + ")").ToArray()), s.Root);
+            if (picked.Any(g => !g.Bin)) text += " " + AppLanguage.Text("Files go to the Recycle Bin; any too big for it are deleted for good.");
+            if (picked.Any(g => g.Bin)) text += " " + AppLanguage.Text("The Recycle Bin on this drive is emptied: this can't be undone.");
+            if (!Sure(AppLanguage.Format("Clean {0}?", s.Root), text, "Clean")) return;
             // emptying the bin goes first, so what this run moves there stays recoverable
-            Start("Cleaning…", total => "Cleared " + Size_(total) + ". Files in use were left.", picked.OrderByDescending(g => g.Bin).Select(g => new Step
+            Start("Cleaning…", total => AppLanguage.Format("Cleared {0}. Files in use were left.", Size_(total)), picked.OrderByDescending(g => g.Bin).Select(g => new Step
             {
                 Name = g.Name,
                 Work = step => { int n = 0; return PcData.CleanGroup(s.Root, g, size => { n++; step.Part = (double)n / Math.Max(1, g.Files.Count); step.Bytes += size; }); }
@@ -267,8 +271,8 @@ namespace MacDock
 
         void TrashFound(PcScan s, PcFile f)
         {
-            if (Busy || !Sure("Move to Recycle Bin?", Path.GetFileName(f.Path) + " (" + Size_(f.Size) + "). If it is too big for the Recycle Bin it is deleted for good.", "Move to Bin")) return;
-            Work("Moving…", () => RecycleBin.Delete(new[] { f.Path }), () => { if (File.Exists(f.Path)) return; s.Large.Remove(f); removed.Insert(0, DateTime.Now.ToString("HH:mm") + "  " + Path.GetFileName(f.Path) + "  ·  to Recycle Bin"); status = "Moved " + Size_(f.Size) + " to the Recycle Bin."; Animate(); });
+            if (Busy || !Sure("Move to Recycle Bin?", AppLanguage.Format("{0} ({1}). If it is too big for the Recycle Bin it is deleted for good.", Path.GetFileName(f.Path), Size_(f.Size)), "Move to Bin")) return;
+            Work("Moving…", () => RecycleBin.Delete(new[] { f.Path }), () => { if (File.Exists(f.Path)) return; s.Large.Remove(f); removed.Insert(0, DateTime.Now.ToString("HH:mm") + "  " + Path.GetFileName(f.Path) + "  ·  " + AppLanguage.Text("to Recycle Bin")); status = AppLanguage.Format("Moved {0} to the Recycle Bin.", Size_(f.Size)); Animate(); });
         }
     }
 }

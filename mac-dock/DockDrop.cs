@@ -130,7 +130,7 @@ namespace MacDock
             if (taken > 0)
             {
                 using (Bitmap logo = DockForm.Logo())
-                using (var ask = new MacAlert(taken == 1 ? "An item with the same name is already there" : taken + " items with the same names are already there",
+                using (var ask = new MacAlert(taken == 1 ? "An item with the same name is already there" : AppLanguage.Format("{0} items with the same names are already there", taken),
                     "Keep Both renames the new ones. Replace overwrites; folders are merged.", logo, new[] { "Keep Both", "Replace", "Stop" }, 0, 1))
                 {
                     ask.ShowDialog();

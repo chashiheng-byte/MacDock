@@ -395,9 +395,9 @@ namespace MacDock
                 g.Restore(state);
 
                 float foot = p.Bottom - 32 * s;
-                S.Say(g, IslandNotes.Count + (IslandNotes.Count == 1 ? " reminder" : " reminders"), S.Caption, S.Gray(a), new RectangleF(left, foot, w / 2, 24 * s));
+                S.Say(g, AppLanguage.Format(IslandNotes.Count == 1 ? "{0} reminder" : "{0} reminders", IslandNotes.Count), S.Caption, S.Gray(a), new RectangleF(left, foot, w / 2, 24 * s));
                 if (IslandNotes.DoneCount > 0)
-                    S.Button(g, new RectangleF(left + w - 160 * s, foot - s, 160 * s, 26 * s), (showDone ? "Hide" : "Show") + " completed (" + IslandNotes.DoneCount + ")", SysBlue, a, () => { showDone = !showDone; S.ScrollTop(); S.Changed(); });
+                    S.Button(g, new RectangleF(left + w - 160 * s, foot - s, 160 * s, 26 * s), AppLanguage.Format(showDone ? "Hide completed ({0})" : "Show completed ({0})", IslandNotes.DoneCount), SysBlue, a, () => { showDone = !showDone; S.ScrollTop(); S.Changed(); });
             }
 
             float Section(Graphics g, RectangleF area, float at, string name, List<IslandNote> list, int a)

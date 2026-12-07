@@ -172,7 +172,7 @@ namespace MacDock
             IslandSharp.Hub(g, d.Done ? "checkmark" : "arrow.down", x + size / 2f, cy, 0.7f * Ds, A(Color.White, alpha));
             float tx = x + size + 12, tw = pill.Right - 22 - tx;
             string name = Typography.Safe(d.Name);
-            string sub = d.Done ? DownloadWatch.Bytes(d.Size) + "  ·  Click to open"
+            string sub = d.Done ? AppLanguage.Format("{0}  ·  Click to open", DownloadWatch.Bytes(d.Size))
                 : DownloadWatch.Bytes(d.Size) + (d.Speed > 0 ? "  ·  " + DownloadWatch.Bytes(d.Speed) + "/s" : "");
             g.DrawStringAA(name, Typography.FontFor(bodyFont, name), white, new RectangleF(tx, top, tw, h / 2f + 2), new StringFormat(fmt) { LineAlignment = StringAlignment.Far });
             g.DrawStringAA(sub, nameFont, gray, new RectangleF(tx, top + h / 2f + 2, tw, h / 2f - 2), new StringFormat(fmt) { LineAlignment = StringAlignment.Near });

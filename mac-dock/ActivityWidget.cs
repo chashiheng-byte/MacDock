@@ -626,8 +626,8 @@ namespace MacDock
         void Confirm(Graphics g, RectangleF body)
         {
             float mid = body.Y + body.Height / 2;
-            T(g, "End “" + confirm.Name + "”?", 14, FontStyle.Bold, Color.White, new RectangleF(body.X + 6 * sc, mid - 52 * sc, body.Width - 12 * sc, 22 * sc), StringAlignment.Center);
-            T(g, "Process " + confirm.Pid + ". Unsaved work will be lost.", 11, FontStyle.Regular, Dim, new RectangleF(body.X, mid - 28 * sc, body.Width, 18 * sc), StringAlignment.Center);
+            T(g, AppLanguage.Format("End “{0}”?", confirm.Name), 14, FontStyle.Bold, Color.White, new RectangleF(body.X + 6 * sc, mid - 52 * sc, body.Width - 12 * sc, 22 * sc), StringAlignment.Center);
+            T(g, AppLanguage.Format("Process {0}. Unsaved work will be lost.", confirm.Pid), 11, FontStyle.Regular, Dim, new RectangleF(body.X, mid - 28 * sc, body.Width, 18 * sc), StringAlignment.Center);
             float bw = Math.Min(110 * sc, (body.Width - 30 * sc) / 2), bh = 30 * sc;
             var no = new RectangleF(body.X + body.Width / 2 - bw - 5 * sc, mid + 4 * sc, bw, bh);
             var yes = new RectangleF(body.X + body.Width / 2 + 5 * sc, no.Y, bw, bh);

@@ -266,22 +266,16 @@ namespace MacDock
             if (prewarm) { spareBorn = Environment.TickCount; swB.Restart(); var hh = Handle; Program.Slow("MC Handle", swB); dirty = false; prewarmCtor = false; if (pendingLoader != null) { pendingLoader.Start(); pendingLoader = null; } } else timer.Start(); // prewarm: create the window and render it once, hidden
         }
 
-        // A hidden, rendered copy is kept ready so opening only has to show it.
+        // Preload app icons in the background without keeping a hidden full-screen layered surface resident.
         public static void Prewarm()
         {
-            if (spare != null || current != null) return; var swP = System.Diagnostics.Stopwatch.StartNew();
-            try { spare = new MissionControl(Page.Apps, true); } catch { spare = null; return; } Program.Slow("MC prewarm ctor", swP);
-            // Let the icons arrive, redraw the hidden frame once with them, then hand its memory back to Windows.
-            var rt = new System.Windows.Forms.Timer { Interval = 2500 };
-            rt.Tick += (s, e) => { rt.Stop(); rt.Dispose(); MissionControl sp = spare; if (sp == null || sp.IsDisposed || sp.disposedFlag || current != null) return; var swR = System.Diagnostics.Stopwatch.StartNew(); try { sp.lastStaticKey = int.MinValue; sp.Render(); } catch { } Program.Slow("MC prewarm render", swR); MemTrim.Soon(500); };
-            rt.Start();
+            Preload();
         }
         public static void PrewarmSoon(int ms)
         {
             if (spareTimer != null) { spareTimer.Stop(); spareTimer.Dispose(); }
             spareTimer = new System.Windows.Forms.Timer { Interval = ms };
-            // Building the spare holds the UI thread for a few hundred ms: never while a panel or menu is moving.
-            spareTimer.Tick += (s, e) => { if (PopAnim.Busy) return; spareTimer.Stop(); if (current == null) Prewarm(); };
+            spareTimer.Tick += (s, e) => { if (PopAnim.Busy) return; spareTimer.Stop(); Preload(); };
             spareTimer.Start();
         }
         void WakeFromSpare(long tt)
@@ -344,9 +338,9 @@ namespace MacDock
             if (trFrom != null) { trFrom.Dispose(); trTo.Dispose(); trFrom = trTo = null; }
             if (keptGrid != null) { keptGrid.Dispose(); keptGrid = null; }
             if (chipPatch != null) { chipPatch.Dispose(); chipPatch = null; }
-            if (gridCache != null) { if (sGrid != null) sGrid.Dispose(); sGrid = gridCache; sGridStamp = gridStamp; sGridIcons = new HashSet<string>(); foreach (Tile gt in gridHasIcon) if (gt.Target != null) sGridIcons.Add(gt.Target); gridCache = null; }
+            if (gridCache != null) { gridCache.Dispose(); gridCache = null; }
+            if (sGrid != null) { sGrid.Dispose(); sGrid = null; }
             if (current == this) current = null;
-            if (!hold) PrewarmSoon(1200);
             MemTrim.Soon(2500);
 
             if (!suppressRestore) WinUtil.Focus(previousForeground);
@@ -670,7 +664,7 @@ namespace MacDock
                 {
                     if (fullStyle) return FullContent;
                     Rectangle pn = PanelRect;
-                    int ctop = pn.Top + (panelStyle ? Px(openFolder != null ? 74 : 114) : 74);
+                    int ctop = pn.Top + (panelStyle ? Px(openFolder != null ? 78 : 118) : 74);
                     return new Rectangle(pn.Left + 24, ctop, pn.Width - 48, pn.Bottom - ctop);
                 }
                 return new Rectangle(SideMargin, 110, Width - SideMargin * 2, Height - 110 - DockClearance);
@@ -692,7 +686,7 @@ namespace MacDock
                 if (fullStyle) return new Rectangle(0, 0, Width, Height);
                 if (panelStyle)
                 {
-                    int pw = Math.Min(Px(916), Width - 40), ph = Math.Min(Px(627), Height - 40);
+                    int pw = Math.Min(Px(936), Width - 40), ph = Math.Min(Px(644), Height - 40);
                     return new Rectangle((Width - pw) / 2, (Height - ph) / 2, pw, ph);
                 }
                 int w = Math.Max(760, Math.Min(1120, (int)(Width * 0.58)));
@@ -700,8 +694,8 @@ namespace MacDock
                 return new Rectangle((Width - w) / 2, top, w, Math.Max(200, Height - DockClearance + 14 - top));
             }
         }
-        Rectangle ChipRow { get { if (fullStyle) return Rectangle.Empty; Rectangle pn = PanelRect; if (panelStyle) return new Rectangle(pn.Left + Px(20), pn.Top + Px(70), pn.Width - Px(40), Px(32)); return new Rectangle(pn.Left + 24, pn.Top + 18, pn.Width - 48, 38); } }
-        Rectangle SortRect { get { if (fullStyle) return FullSortRect; Rectangle pl = PillRect; if (panelStyle) return new Rectangle(pl.Right - Px(54), pl.Top + (pl.Height - Px(32)) / 2, Px(36), Px(32)); return new Rectangle(pl.Right - 70, pl.Top + (pl.Height - 32) / 2, 32, 32); } }
+        Rectangle ChipRow { get { if (fullStyle) return Rectangle.Empty; Rectangle pn = PanelRect; if (panelStyle) return new Rectangle(pn.Left + Px(22), pn.Top + Px(72), pn.Width - Px(44), Px(34)); return new Rectangle(pn.Left + 24, pn.Top + 18, pn.Width - 48, 38); } }
+        Rectangle SortRect { get { if (fullStyle) return FullSortRect; Rectangle pl = PillRect; if (panelStyle) return new Rectangle(pl.Right - Px(58), pl.Top + (pl.Height - Px(36)) / 2 + Px(2), Px(36), Px(36)); return new Rectangle(pl.Right - 70, pl.Top + (pl.Height - 32) / 2, 32, 32); } }
         Rectangle PanelClip { get { Rectangle pn = PanelRect, a = ContentArea; return new Rectangle(pn.Left, a.Top - 10, pn.Width, pn.Bottom - a.Top + 10); } }
 
         static readonly string[] PanelCategories = { "Productivity & Finance", "Social", "Utilities", "Shopping & Food", "Creativity", "Information & Reading", "Entertainment", "Games" };
@@ -739,11 +733,11 @@ namespace MacDock
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
                 foreach (string c in Categories)
                 {
-                    int w = (int)Math.Ceiling(g.MeasureString(c, ChipFont, 900, StringFormat.GenericTypographic).Width) + (panelStyle ? Px(19) : 36);
-                    chipRects.Add(new Rectangle(x, 0, w, panelStyle ? Px(28) : 34));
-                    x += w + (panelStyle ? Px(9) : 10);
+                    int w = (int)Math.Ceiling(g.MeasureStringAA(c, ChipFont, 900, StringFormat.GenericTypographic).Width) + (panelStyle ? Px(26) : 36);
+                    chipRects.Add(new Rectangle(x, 0, w, panelStyle ? Px(30) : 34));
+                    x += w + (panelStyle ? Px(8) : 10);
                 }
-            chipTotal = x - (panelStyle ? Px(9) : 10);
+            chipTotal = x - (panelStyle ? Px(8) : 10);
             int max = Math.Max(0, chipTotal - ChipRow.Width);
             chipScroll = Math.Max(0, Math.Min(max, chipScroll));
         }
@@ -1075,12 +1069,14 @@ namespace MacDock
         // dock is) into a scratch surface; at rest it goes straight out.
         Rectangle caretRect, caretBox; float caretCx; Bitmap caretPatch;
         static float CaretPulse() { double t = (Environment.TickCount & 0x7fffffff) % 900 / 900.0; return (float)(0.22 + 0.78 * (0.5 - 0.5 * Math.Cos(2 * Math.PI * t))); }
-        static void DrawCaretMark(Graphics g, Rectangle box, float cx)
+        void DrawCaretMark(Graphics g, Rectangle box, float cx)
         {
             SmoothingMode sm = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var caret = new Pen(Color.FromArgb((int)(235 * CaretPulse()), 255, 255, 255), 2.5f))
-                g.DrawLine(caret, cx, box.Top + box.Height * 0.3f, cx, box.Bottom - box.Height * 0.3f);
+            int a = (int)(235 * CaretPulse());
+            Color cc = panelStyle ? (LightPanel ? Color.FromArgb(a, 10, 132, 255) : Color.FromArgb(a, 96, 178, 255)) : Color.FromArgb(a, 255, 255, 255);
+            using (var caret = new Pen(cc, panelStyle ? 2.0f : 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawLine(caret, cx, box.Top + box.Height * 0.28f, cx, box.Bottom - box.Height * 0.28f);
             g.SmoothingMode = sm;
         }
         // Repaints just the caret over the saved pill pixels and presents only that rectangle.
@@ -1141,7 +1137,7 @@ namespace MacDock
         string stepLog = ""; int nRender; long tFirstPres; string rdbg;
         Bitmap glassComp;
         Bitmap deskBlur; // the desktop, blurred once when the overview opens (same glass as Control Center)
-        Color PanelTint { get { return panelStyle ? Color.FromArgb(148, 30, 28, 34) : Color.FromArgb(96, 36, 38, 48); } } // the panel sits over any window: darker, so names stay readable
+        Color PanelTint { get { return !panelStyle ? Color.FromArgb(96, 36, 38, 48) : Color.FromArgb(70, 40, 48, 62); } }
 
         Bitmap pendingShot; Bitmap glassPre; System.Threading.Tasks.Task<Bitmap> blurTask; static Bitmap sGrid; static int sGridStamp; static HashSet<string> sGridIcons;
         Bitmap ComposeGlass(Bitmap blur, Rectangle? region = null)
@@ -1153,17 +1149,34 @@ namespace MacDock
                 cg.CompositingMode = CompositingMode.SourceCopy; cg.DrawImage(blur, 0, 0, blur.Width, blur.Height);
                 cg.CompositingMode = CompositingMode.SourceOver;
                 using (var tint = new SolidBrush(PanelTint)) cg.FillRectangle(tint, 0, 0, c.Width, c.Height);
+                if (panelStyle)
+                {
+                    Rectangle pn = PanelRect;
+                    if (pn.Width > 0 && pn.Height > 0)
+                        using (var sheen = new LinearGradientBrush(pn, Color.FromArgb(38, 255, 255, 255), Color.FromArgb(8, 255, 255, 255), LinearGradientMode.Vertical))
+                            cg.FillRectangle(sheen, pn);
+                }
             }
             return c;
         }
         void EnsureGlassComp()
         {
-            if (deskBlur == null) // live blur: the panel is just the tint, see-through to it
+            if (deskBlur == null) // live blur: the panel is just the tint + Dock sheen, see-through to it
             {
                 if (glassComp != null && glassComp.Width == Width && glassComp.Height == Height) return;
                 if (glassComp != null) glassComp.Dispose();
                 glassComp = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb);
-                using (Graphics cg = Graphics.FromImage(glassComp)) cg.Clear(PanelTint);
+                using (Graphics cg = Graphics.FromImage(glassComp))
+                {
+                    cg.Clear(PanelTint);
+                    if (panelStyle)
+                    {
+                        Rectangle pn = PanelRect;
+                        if (pn.Width > 0 && pn.Height > 0)
+                            using (var sheen = new LinearGradientBrush(pn, Color.FromArgb(38, 255, 255, 255), Color.FromArgb(8, 255, 255, 255), LinearGradientMode.Vertical))
+                                cg.FillRectangle(sheen, pn);
+                    }
+                }
                 return;
             }
             if (glassComp != null && glassComp.Width == deskBlur.Width && glassComp.Height == deskBlur.Height) return;
@@ -1174,6 +1187,13 @@ namespace MacDock
                 cg.CompositingMode = CompositingMode.SourceCopy; cg.DrawImage(deskBlur, 0, 0, deskBlur.Width, deskBlur.Height);
                 cg.CompositingMode = CompositingMode.SourceOver;
                 using (var tint = new SolidBrush(PanelTint)) cg.FillRectangle(tint, 0, 0, glassComp.Width, glassComp.Height);
+                if (panelStyle)
+                {
+                    Rectangle pn = PanelRect;
+                    if (pn.Width > 0 && pn.Height > 0)
+                        using (var sheen = new LinearGradientBrush(pn, Color.FromArgb(38, 255, 255, 255), Color.FromArgb(8, 255, 255, 255), LinearGradientMode.Vertical))
+                            cg.FillRectangle(sheen, pn);
+                }
             }
         }
 
@@ -1599,7 +1619,7 @@ namespace MacDock
         // arriving later only repaints that one tile, a few per frame, so loading icons never costs a full redraw.
         void EnsureGridCache(Rectangle area)
         {
-            int stamp = tiles.Count * 31 + Width + (ListView ? 977 : 0);
+            int stamp = tiles.Count * 31 + Width + (ListView ? 977 : 0) + (LightPanel ? 4099 : 0);
             unchecked
             {
                 foreach (Tile t in tiles)
@@ -1658,8 +1678,8 @@ namespace MacDock
         {
             using (Graphics g = Graphics.FromImage(gridCache))
             using (StringFormat nameFormat = Typography.Format(StringAlignment.Center))
-            using (var white = new SolidBrush(Color.White))
-            using (var placeholder = new SolidBrush(Color.FromArgb(22, 255, 255, 255)))
+            using (var white = new SolidBrush(PanelText))
+            using (var placeholder = new SolidBrush(LightPanel ? Color.FromArgb(18, 20, 26, 40) : Color.FromArgb(22, 255, 255, 255)))
             using (var bg = new SolidBrush(GridBackground))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -1671,8 +1691,25 @@ namespace MacDock
 
                 if (!clearCell && panelStyle)
                 {
-                    using (var line = new Pen(Color.FromArgb(46, 255, 255, 255)))
-                        foreach (int y in dividers) g.DrawLine(line, PanelRect.Left + Px(20), y, PanelRect.Right - Px(24), y);
+                    if (!pinBand.IsEmpty)
+                    {
+                        Rectangle pb = new Rectangle(pinBand.Left - Px(4), pinBand.Top - Px(4), pinBand.Width + Px(8), pinBand.Height + Px(6));
+                        using (GraphicsPath pbp = Layered.RoundedRect(pb, Px(16)))
+                        using (var pbb = new SolidBrush(LightPanel ? Color.FromArgb(12, 20, 26, 40) : Color.FromArgb(14, 255, 255, 255)))
+                            g.FillPath(pbb, pbp);
+                    }
+                    int lx0 = PanelRect.Left + Px(26), lx1 = PanelRect.Right - Px(26);
+                    Color mid = LightPanel ? Color.FromArgb(30, 20, 26, 40) : Color.FromArgb(40, 255, 255, 255);
+                    Color edge = Color.FromArgb(0, mid.R, mid.G, mid.B);
+                    foreach (int y in dividers)
+                    {
+                        var lr = new Rectangle(lx0, y, Math.Max(4, lx1 - lx0), 1);
+                        using (var lg = new LinearGradientBrush(lr, edge, edge, LinearGradientMode.Horizontal))
+                        {
+                            lg.InterpolationColors = new ColorBlend { Colors = new[] { edge, mid, mid, edge }, Positions = new[] { 0f, 0.08f, 0.92f, 1f } };
+                            using (var pen = new Pen(lg, 1f)) g.DrawLine(pen, lx0, y, lx1, y);
+                        }
+                    }
                 }
                 else if (!clearCell && !pinBand.IsEmpty)
                 {
@@ -1740,13 +1777,15 @@ namespace MacDock
         void DrawFolderPanel(Graphics g)
         {
             Rectangle back = FolderBackRect;
-            using (GraphicsPath p = Layered.RoundedRect(back, 19))
-            using (var fill = new SolidBrush(Color.FromArgb(dropKind == DropKind.Remove ? 90 : 40, 255, 255, 255))) // lit while an app is dragged out
-            using (var rim = new Pen(Color.FromArgb(46, 255, 255, 255)))
-            using (var text = new SolidBrush(Color.White))
+            using (GraphicsPath p = Layered.RoundedRect(back, back.Height / 2f))
+            using (var fill = new SolidBrush(dropKind == DropKind.Remove
+                ? Color.FromArgb(140, 10, 132, 255)
+                : (LightPanel ? Color.FromArgb(18, 20, 26, 40) : Color.FromArgb(36, 255, 255, 255))))
+            using (var rim = new Pen(LightPanel ? Color.FromArgb(26, 20, 26, 40) : Color.FromArgb(46, 255, 255, 255)))
+            using (var text = new SolidBrush(dropKind == DropKind.Remove ? Color.White : PanelText))
             {
                 g.FillPath(fill, p);
-                if (!GlassRim.Around(g, back, 19)) g.DrawPath(rim, p);
+                g.DrawPath(rim, p);
                 string label = panelStyle ? "\u2039  Applications" : "\u2039  All Apps";
                 g.DrawStringAA(label, Typography.FontFor(titleFont, label), text, back, Typography.Format(StringAlignment.Center));
             }
@@ -1755,10 +1794,10 @@ namespace MacDock
             if (renaming)
             {
                 using (GraphicsPath p = Layered.RoundedRect(name, 10))
-                using (var fill = new SolidBrush(Color.FromArgb(50, 255, 255, 255)))
+                using (var fill = new SolidBrush(LightPanel ? Color.FromArgb(24, 10, 132, 255) : Color.FromArgb(50, 255, 255, 255)))
                     g.FillPath(fill, p);
             }
-            using (var b = new SolidBrush(Color.White))
+            using (var b = new SolidBrush(PanelText))
                 { string title = Typography.Safe(renaming ? renameBuffer + "|" : openFolder); g.DrawStringAA(title, Typography.FontFor(searchFont, title), b, name, Typography.Format(StringAlignment.Center)); }
         }
 

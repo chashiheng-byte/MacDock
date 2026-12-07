@@ -207,7 +207,13 @@ namespace MacDock
                 Root.Opacity = 1;
                 for (int i = owned.Count - 1; i >= 0; i--) owned[i].Dispose();
                 owned.Clear();
-                spare.Push(this);
+                if (spare.Count < 1) spare.Push(this);
+                else
+                {
+                    try { if (target != null) ((IDisposable)target).Dispose(); } catch { }
+                    target = null; Root = null;
+                    if (window.Handle != IntPtr.Zero) window.DestroyHandle();
+                }
             }
             catch (Exception ex) { Fail(ex); }
         }
@@ -593,7 +599,7 @@ namespace MacDock
         // "Open in Explorer", tilted like the top label, left of the arrow button.
         void BuildTip()
         {
-            int mw = TextRenderer.MeasureText("Open in Explorer", font, new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + 28;
+            int mw = SetText.MeasureText("Open in Explorer", font, new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + 28;
             double ma = style == "list" ? 0 : Math.Min(18.0, 1.0 + 1.9 * items.Count);
             int rise = (int)(mw * Math.Sin(ma * Math.PI / 180));
             var lr = new Rectangle(Math.Max(4, moreRect.Left - 14 - mw), Math.Max(rise + 2, moreRect.Top + (moreRect.Height - LabelH) / 2 - 10), mw, LabelH);

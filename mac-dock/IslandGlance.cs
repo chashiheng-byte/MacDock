@@ -206,17 +206,30 @@ namespace MacDock
             if (!IslandCfg.GlanceOn) return total;
 
             var card = new RectangleF(pill.Left + IslandTheme.CardInset, top, pill.Width - 2 * IslandTheme.CardInset, GlanceRowH + (d.Bt.Count > 0 ? BtRowH : 0));
-            using (var path = Layered.RoundedRect(card, 12))
-            using (var fb = new SolidBrush(A(Color.FromArgb(24, 255, 255, 255), alpha)))
+            using (var path = Continuous(card, 14f))
+            using (var fb = new System.Drawing.Drawing2D.LinearGradientBrush(RectangleF.Inflate(card, 0, 1), A(Color.FromArgb(30, 255, 255, 255), alpha), A(Color.FromArgb(18, 255, 255, 255), alpha), 90f))
+            using (var rim = new Pen(A(Color.FromArgb(28, 255, 255, 255), alpha), 1f))
+            {
                 g.FillPath(fb, path);
+                if (!GlassRim.Around(g, card, 14f, alpha / 255f * GlassRim.Soft * 0.85f)) g.DrawPath(rim, path);
+            }
 
             bool gpu = PlusCfg.On("gpu") && d.Gpu >= 0;
-            float w = card.Width / (gpu ? 5f : 4f);
-            DrawStat(g, card.Left, top, w, "cpu", Color.FromArgb(10, 132, 255), d.Cpu < 0 ? "–" : d.Cpu + "%", white, alpha);
-            DrawStat(g, card.Left + w, top, w, "memorychip", Color.FromArgb(191, 90, 242), d.Ram < 0 ? "–" : d.Ram + "%", white, alpha);
-            DrawStat(g, card.Left + 2 * w, top, w, "arrow.down", Color.FromArgb(48, 209, 88), d.Down < 0 ? "–" : SystemInfo.Speed(d.Down), white, alpha);
-            DrawStat(g, card.Left + 3 * w, top, w, "arrow.up", Color.FromArgb(255, 159, 10), d.Up < 0 ? "–" : SystemInfo.Speed(d.Up), white, alpha);
-            if (gpu) DrawStat(g, card.Left + 4 * w, top, w, "gpu", Color.FromArgb(255, 55, 95), d.Gpu + "%", white, alpha);
+            // Weight columns by content width so network speeds ("0KB/s", "12.5MB/s") never truncate.
+            float[] weights = gpu ? new[] { 0.165f, 0.175f, 0.245f, 0.245f, 0.170f } : new[] { 0.21f, 0.21f, 0.29f, 0.29f };
+            float cx = card.Left + 4 * Ds, innerW = card.Width - 8 * Ds;
+            float[] colX = new float[weights.Length], colW = new float[weights.Length];
+            for (int i = 0; i < weights.Length; i++) { colX[i] = cx; colW[i] = innerW * weights[i]; cx += colW[i]; }
+
+            using (var div = new Pen(A(Color.FromArgb(18, 255, 255, 255), alpha), 1f))
+                for (int i = 1; i < weights.Length; i++)
+                    g.DrawLine(div, colX[i], top + 11 * Ds, colX[i], top + GlanceRowH - 11 * Ds);
+
+            DrawStat(g, colX[0], top, colW[0], "cpu", Color.FromArgb(10, 132, 255), d.Cpu < 0 ? "–" : d.Cpu + "%", white, alpha);
+            DrawStat(g, colX[1], top, colW[1], "memorychip", Color.FromArgb(191, 90, 242), d.Ram < 0 ? "–" : d.Ram + "%", white, alpha);
+            DrawStat(g, colX[2], top, colW[2], "arrow.down", Color.FromArgb(48, 209, 88), d.Down < 0 ? "–" : SystemInfo.Speed(d.Down), white, alpha);
+            DrawStat(g, colX[3], top, colW[3], "arrow.up", Color.FromArgb(255, 159, 10), d.Up < 0 ? "–" : SystemInfo.Speed(d.Up), white, alpha);
+            if (gpu) DrawStat(g, colX[4], top, colW[4], "gpu", Color.FromArgb(255, 55, 95), d.Gpu + "%", white, alpha);
 
             if (d.Bt.Count > 0)
             {
@@ -241,9 +254,30 @@ namespace MacDock
         void DrawStat(Graphics g, float x, float top, float w, string glyph, Color tint, string value, Brush white, int alpha)
         {
             float cy = top + GlanceRowH / 2f;
-            IslandSharp.Cc(g, glyph, x + 18 * Ds, cy, 0.7f * Ds, A(tint, alpha));
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip }; // "1KB/s" runs into the gap rather than losing letters
-            g.DrawStringAA(value, nameFont, white, new RectangleF(x + 30 * Ds, top, w - 30 * Ds, GlanceRowH), fmt);
+            float iconScale = 0.66f * Ds;
+            float iconBox = 15f * Ds, gap = 4.5f * Ds;
+            float availText = Math.Max(14f, w - iconBox - gap - 6f * Ds);
+            using (var fmt = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip })
+            {
+                Font f = nameFont;
+                Font temp = null;
+                try
+                {
+                    float tw = g.MeasureStringAA(value, f, PointF.Empty, fmt).Width;
+                    if (tw > availText && tw > 1f)
+                    {
+                        float sz = Math.Max(f.Size * 0.72f, f.Size * availText / tw * 0.96f);
+                        temp = new Font(f.FontFamily, sz, f.Style, f.Unit);
+                        f = temp;
+                        tw = g.MeasureStringAA(value, f, PointF.Empty, fmt).Width;
+                    }
+                    float groupW = iconBox + gap + tw;
+                    float sx = x + Math.Max(3f * Ds, (w - groupW) / 2f);
+                    IslandSharp.Cc(g, glyph, sx + iconBox / 2f, cy, iconScale, A(tint, alpha));
+                    g.DrawStringAA(value, f, white, new RectangleF(sx + iconBox + gap, top, Math.Max(tw + 4f, availText), GlanceRowH), fmt);
+                }
+                finally { if (temp != null) temp.Dispose(); }
+            }
         }
     }
 }

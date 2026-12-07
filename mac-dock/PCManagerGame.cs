@@ -47,18 +47,18 @@ namespace MacDock
         // Returns what happened, in words.
         public static string Start()
         {
-            string power = "power mode left as it was";
+            string power = AppLanguage.Text("power mode left as it was");
             Guid before = Guid.Empty;
             try
             {
                 if (On) Guid.TryParse(File.ReadAllText(StateFile), out before);
                 else if (PowerGetActualOverlayScheme(out before) != 0) before = Guid.Empty;
                 File.WriteAllText(StateFile, before.ToString());
-                if (PowerSetActiveOverlayScheme(Best) == 0) power = "Best performance power mode";
+                if (PowerSetActiveOverlayScheme(Best) == 0) power = AppLanguage.Text("Best performance power mode");
             }
             catch (EntryPointNotFoundException) { File.WriteAllText(StateFile, before.ToString()); }
             Focus(true); Apply();
-            return "Game Boost is on: " + power + ", " + StorageInfo.Size(PcData.FreeMemory()) + " of memory freed.";
+            return AppLanguage.Format("Game Boost is on: {0}, {1} of memory freed.", power, StorageInfo.Size(PcData.FreeMemory()));
         }
 
         public static void Stop()
@@ -236,7 +236,17 @@ namespace MacDock
             int load; long free, total;
             PcData.Memory(out load, out free, out total);
             string playing = PcGame.Playing;
-            l.Add(new Item { Title = "Game Boost", Sub = playing != null ? "Playing " + playing + "  ·  memory " + load + "% used" : on ? "On. Stop to go back to your usual power mode" : "Best performance power mode and more free memory  ·  " + Size_(free) + " free now", Button = on ? "Stop" : "Start", Run = () => GameBoost(!PcGame.On) });
+            l.Add(new Item
+            {
+                Title = "Game Boost",
+                Sub = playing != null
+                    ? AppLanguage.Format("Playing {0}  ·  memory {1}% used", playing, load)
+                    : on
+                        ? "On. Stop to go back to your usual power mode"
+                        : AppLanguage.Format("Best performance power mode and more free memory  ·  {0} free now", Size_(free)),
+                Button = on ? "Stop" : "Start",
+                Run = () => GameBoost(!PcGame.On)
+            });
             l.Add(new Item { Title = "Boost games automatically", Sub = "When a listed or full-screen game runs, until it closes", Switch = PcGame.Auto, Flip = FlipGameAuto });
             l.Add(new Item { Title = "Windows Game Mode", Sub = "Holds back updates and background work while you play", Value = PcGame.GameModeOn() ? "On" : "Off", Button = "Open", Run = () => Settings_("ms-settings:gaming-gamemode") });
             l.Add(new Item { Title = "Graphics settings", Sub = "Choose the faster graphics chip for each game", Button = "Open", Run = () => Settings_("ms-settings:display-advancedgraphics") });
@@ -268,7 +278,7 @@ namespace MacDock
             if (!start) { PcGame.End(); status = "Game Boost is off."; Invalidate(); return; }
             if (!Sure("Start Game Boost?", "Switches Windows to the Best performance power mode and frees idle memory. Stop puts the power mode back. No apps are closed.", "Start")) return;
             string said = null;
-            Start("Boosting for games…", total => "Freed " + Size_(total), new[] { new Step { Name = "Power mode and memory", Work = s => { said = PcGame.Start(); return 0; } } }, () => { status = said; Invalidate(); });
+            Start("Boosting for games…", total => AppLanguage.Format("Freed {0}", Size_(total)), new[] { new Step { Name = "Power mode and memory", Work = s => { said = PcGame.Start(); return 0; } } }, () => { status = said; Invalidate(); });
         }
 
         void PlayGame(string path)
@@ -304,7 +314,7 @@ namespace MacDock
 
         void QuitApp(PcGame.Heavy h)
         {
-            if (!Sure("Quit " + h.Name + "?", "It is asked to close, as if you closed its window. Save your work first.", "Quit")) return;
+            if (!Sure(AppLanguage.Format("Quit {0}?", h.Name), "It is asked to close, as if you closed its window. Save your work first.", "Quit")) return;
             try
             {
                 using (Process p = Process.GetProcessById(h.Id))

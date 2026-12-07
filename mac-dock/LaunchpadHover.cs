@@ -140,18 +140,38 @@ namespace MacDock
             return (float)(1 + l.Hover.Value * grow - l.Press.Value * PressShrink);
         }
 
-        // The soft plate behind a lifted icon (the whole row in List view): a faint halo around a rounded fill.
+        // The soft plate behind a hovered or keyboard-selected icon (the whole row in List view).
         void DrawLiftPlate(Graphics g, Lift l, Rectangle cell, Rectangle icon)
         {
             double a = Math.Max(0, Math.Min(1, l.Hover.Value));
-            if (a <= 0.004 || !l.Chosen) return; // the pointer only grows the icon
+            if (a <= 0.004) return;
             if (ListView)
             {
                 using (GraphicsPath p = Layered.RoundedRect(Rectangle.Inflate(cell, 0, -2), panelStyle ? Px(12) : 16))
-                using (var fill = new SolidBrush(Color.FromArgb((int)(30 * a), 255, 255, 255)))
+                using (var fill = new SolidBrush(LightPanel
+                    ? Color.FromArgb((int)((l.Chosen ? 26 : 16) * a), 10, 132, 255)
+                    : Color.FromArgb((int)((l.Chosen ? 34 : 20) * a), 255, 255, 255)))
                     g.FillPath(fill, p);
                 return;
             }
+            if (panelStyle)
+            {
+                Rectangle card = Rectangle.Inflate(cell, -Px(4), -Px(2));
+                using (GraphicsPath p = Layered.RoundedRect(card, Px(16)))
+                {
+                    Color fillC = LightPanel
+                        ? Color.FromArgb((int)((l.Chosen ? 30 : 18) * a), 10, 132, 255)
+                        : Color.FromArgb((int)((l.Chosen ? 34 : 20) * a), 255, 255, 255);
+                    using (var fill = new SolidBrush(fillC)) g.FillPath(fill, p);
+                    if (l.Chosen)
+                    {
+                        using (var rim = new Pen(Color.FromArgb((int)(110 * a), 10, 132, 255), 1.2f))
+                            g.DrawPath(rim, p);
+                    }
+                }
+                return;
+            }
+            if (!l.Chosen) return;
             int pad = Math.Max(4, icon.Width / 11);
             for (int ring = 3; ring >= 0; ring--)
             {

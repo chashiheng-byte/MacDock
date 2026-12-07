@@ -40,10 +40,14 @@ namespace MacDock
             g.SmoothingMode = SmoothingMode.AntiAlias;
             if (barGrow > 0.01) // the track shows under the pointer
                 using (GraphicsPath p = Layered.RoundedRect(new RectangleF(x - 2, t.Top - 2, w + 4, t.Height + 4), (w + 4) / 2f))
-                using (var b = new SolidBrush(Color.FromArgb((int)(34 * barAlpha * barGrow), 255, 255, 255)))
+                using (var b = new SolidBrush(LightPanel
+                    ? Color.FromArgb((int)(20 * barAlpha * barGrow), 20, 26, 40)
+                    : Color.FromArgb((int)(34 * barAlpha * barGrow), 255, 255, 255)))
                     g.FillPath(b, p);
             using (GraphicsPath p = Layered.RoundedRect(new RectangleF(x, top, w, length), w / 2f))
-            using (var b = new SolidBrush(Color.FromArgb((int)((105 + 45 * barGrow) * barAlpha), 255, 255, 255)))
+            using (var b = new SolidBrush(LightPanel
+                ? Color.FromArgb((int)((82 + 48 * barGrow) * barAlpha), 40, 46, 62)
+                : Color.FromArgb((int)((105 + 45 * barGrow) * barAlpha), 255, 255, 255)))
                 g.FillPath(b, p);
             g.SmoothingMode = old;
         }

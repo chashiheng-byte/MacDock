@@ -266,7 +266,8 @@ namespace MacDock
                 using (var sf = Wrap())
                 {
                     g.DrawStringAA(heading, title, fg, new RectangleF(TextX, top, textW - 34, titleH + 2), one);
-                    g.DrawStringAA("now", when, dim, new RectangleF(TextX, top + 1, textW, titleH + 2), right);
+                    string nowText = AppLanguage.Text("now");
+                    g.DrawStringAA(nowText, Typography.FontFor(when, nowText), dim, new RectangleF(TextX, top + 1, textW, titleH + 2), right);
                     g.DrawStringAA(text, body, fg, new RectangleF(TextX, top + titleH + 1, textW, bodyH + 1), sf);
                     DrawButtons(g, box.Height / scale - Pad - ButtonH, textW, ink, light);
                 }

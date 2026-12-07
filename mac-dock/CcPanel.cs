@@ -87,7 +87,7 @@ namespace MacDock
                 else CcGlyphs.Draw(g, k == 1 ? "video.fill" : "mic.fill", x + dot / 2, cy, 0.56f * s, Color.White);
                 x += dot + 3 * s;
             }
-            using (var b = new SolidBrush(Theme.Light && background != null && !CcEditor.Active ? Color.FromArgb(28, 28, 30) : Color.White)) // on its own glass pill it follows the theme
+            using (var b = new SolidBrush(Theme.Light && background != null && !CcEditor.Active ? Color.FromArgb(24, 24, 28) : Color.White))
             using (var f = Typography.Format())
                 g.DrawStringAA(text, Typography.FontFor(font, text), b, new RectangleF(x + 4 * s, pill.Top, textW + 2, pill.Height), f);
             return pill;
@@ -245,7 +245,7 @@ namespace MacDock
             int screens = Math.Max(1, Displays.Shown().Count);
             foreach (CcItem i in items) if (i.Id == "display") i.H = screens;
             int rows = CcLayout.Pack(items).Select(c => c.Bottom).DefaultIfEmpty(0).Max();
-            int high = rows * (CcLayout.Unit + CcLayout.Gap) + 28; // the tiles, then the Edit Controls button
+            int high = rows * (CcLayout.Unit + CcLayout.Gap) + 28 + 28; // the tiles, Edit Controls button, and unified glass frame padding
             if (CcPrivacy.On && CcPrivacy.Last.Count > 0) high += 28 + CcLayout.Gap;
             if (items.Any(i => i.Id == "display") && Displays.Shown().Count(d => d.Supported) > 1) high += 28 + CcLayout.Gap;
             float room = DockForm.ClearBottom(System.Windows.Forms.Screen.FromPoint(anchor)) - (anchor.Y + 6) - 2;

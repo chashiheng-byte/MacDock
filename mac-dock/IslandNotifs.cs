@@ -68,7 +68,7 @@ namespace MacDock
             string card = stackId;
             Bitmap icon = IconFor(n);
             Action dismiss = () => { if (demoRows != null) demoRows.Remove(n); else Feed.Remove(n); };
-            Action openApp = string.IsNullOrEmpty(n.AppId) ? (Action)null : () => { if (ActivateOwner(n)) Feed.Remove(n); };
+            Action openApp = string.IsNullOrEmpty(n.AppId) && n.WindowHandle == IntPtr.Zero ? (Action)null : () => OpenNotificationAsync(n);
             Color badge = AppColor(n.App);
             IslandSheet.Register("notif", () => new NotificationView(n, icon, badge, dismiss, openApp));
             sheetOwner = this;

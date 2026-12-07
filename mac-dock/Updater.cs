@@ -101,7 +101,7 @@ namespace MacDock
             Release r = Pick(Get(Api));
             Version latest = r == null ? null : Parse(r.Tag), cur = Parse(Application.ProductVersion);
             if (latest == null) throw new Exception("no release found");
-            if (cur != null && latest <= cur) { Thread.Sleep(2000); UpdateToast.Post("MacDock " + cur + " is up to date."); return; }
+            if (cur != null && latest <= cur) { Thread.Sleep(2000); UpdateToast.Post(AppLanguage.Format("MacDock {0} is up to date.", cur)); return; }
             if (r.Url == null) throw new Exception("the release has no " + Setup);
             if (r.Sha == null && r.SumsUrl != null) r.Sha = FromSums(Get(r.SumsUrl));
             if (r.Sha == null) throw new Exception("the release states no SHA-256 for the installer");

@@ -147,7 +147,7 @@ namespace MacDock
             NekoDrop drop = NekoDrop.Instance;
             bool on = mode == AirDropState.Discoverable;
             var rows = new List<PanelRow> { PanelRow.Title("AirDrop", on, want => { if (want) AirDrop.Service.ReceiveForEveryone(); else AirDrop.Service.TurnOff(); }) };
-            rows.Add(PanelRow.Info("Receiving", on ? "Everyone, " + (int)left.TotalMinutes + ":" + left.Seconds.ToString("00") + " left" : "Off"));
+            rows.Add(PanelRow.Info("Receiving", on ? AppLanguage.Format("Everyone, {0}:{1} left", (int)left.TotalMinutes, left.Seconds.ToString("00")) : "Off"));
             if (s.Problem != null) rows.Add(PanelRow.Info("Problem", NekoDrop.Clean(s.Problem)));
             rows.Add(PanelRow.Header("Nearby"));
             foreach (NekoPeer p in s.Peers.Values.Take(8))
@@ -160,7 +160,7 @@ namespace MacDock
             {
                 string id = o.Id;
                 string how = o.Total > 0 && o.Done > 0 ? (o.Done * 100 / o.Total.Value) + "%" : o.State;
-                PanelRow row = PanelRow.Item(NekoDrop.Clean(o.Sender), how + ", click to cancel", false, () => drop.Cancel(id));
+                PanelRow row = PanelRow.Item(NekoDrop.Clean(o.Sender), AppLanguage.Format("{0}, click to cancel", AppLanguage.Text(how)), false, () => drop.Cancel(id));
                 row.KeepOpen = true;
                 rows.Add(row);
             }

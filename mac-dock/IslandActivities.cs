@@ -244,17 +244,28 @@ namespace MacDock
 
             if (!IslandCfg.TimerOn) return;
             // Quick start: timer presets and the stopwatch.
-            float qy = pill.Top + y + ActivityCount * ActRowH + QuickRowH / 2f + 2, qx = pill.Left + 28;
+            float qy = pill.Top + y + ActivityCount * ActRowH + QuickRowH / 2f + 2;
+            if (inTile && ActivityCount == 0 && pill.Height > QuickRowH + 22 * Ds)
+            {
+                // Draw a crisp macOS-style header inside the stack card so the presets sit balanced instead of hugging the bottom.
+                float hy = pill.Top + 12 * Ds;
+                using (var sf = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
+                using (var dim = new SolidBrush(A(Color.FromArgb(145, 255, 255, 255), alpha)))
+                    g.DrawStringAA(AppLanguage.Text("Timer"), nameFont, dim, new RectangleF(pill.Left + 16, hy, pill.Width - 32, 16 * Ds), sf);
+                qy = pill.Bottom - QuickRowH / 2f - 8 * Ds;
+            }
+            float qx = pill.Left + 26;
             TimerRulerButton(g, qx - 2, qy, alpha);
-            qx += 16 * Ds;
-            // Four presets and a stopwatch chip 1.5x as wide, sharing the row.
-            float cw = (pill.Right - 10 - qx - 4 * 6) / 5.5f;
+            qx += 17 * Ds;
+            // Four presets and a stopwatch chip 1.45x as wide, cleanly spaced and aligned with the card padding.
+            float chipGap = 6.5f;
+            float cw = (pill.Right - 14 - qx - 4 * chipGap) / 5.45f;
             foreach (int min in new[] { 1, 5, 10, 25 })
             {
                 int m = min;
                 qx = Chip(g, qx, qy, m + " min", cw, alpha, () => TimerStart(m));
             }
-            Chip(g, qx, qy, "Stopwatch", cw * 1.5f, alpha, () => { if (swOn) SwReset(); else SwToggle(); });
+            Chip(g, qx, qy, "Stopwatch", cw * 1.45f, alpha, () => { if (swOn) SwReset(); else SwToggle(); });
         }
 
         // Glyph, title, value and an optional progress line. Returns the x where buttons may start (right to left).
@@ -300,15 +311,20 @@ namespace MacDock
 
         float Chip(Graphics g, float x, float cy, string text, float w, int alpha, Action click)
         {
-            float h = 22 * Ds;
+            float h = 24 * Ds;
             var r = new Rectangle((int)x, (int)(cy - h / 2), (int)w, (int)h);
             hits.Add(new Hit { Rect = r, Click = click });
             bool hot = !PressFx.On && r.Contains(PointToClient(System.Windows.Forms.Cursor.Position));
             using (var path = Layered.RoundedRect(r, r.Height / 2f))
-            using (var b = new SolidBrush(A(Color.FromArgb(hot ? 80 : 40, 255, 255, 255), alpha))) g.FillPath(b, path);
+            using (var b = new SolidBrush(A(Color.FromArgb(hot ? 68 : 30, 255, 255, 255), alpha)))
+            using (var rim = new Pen(A(Color.FromArgb(hot ? 54 : 26, 255, 255, 255), alpha), 1f))
+            {
+                g.FillPath(b, path);
+                g.DrawPath(rim, path);
+            }
             using (var wb = new SolidBrush(A(Color.White, alpha)))
                 ButtonLabel(g, text, nameFont, wb, r);
-            return x + w + 6;
+            return x + w + 6.5f;
         }
     }
 }

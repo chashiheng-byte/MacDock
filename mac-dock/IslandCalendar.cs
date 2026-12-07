@@ -393,11 +393,11 @@ namespace MacDock
         static string Countdown(CalEvent e)
         {
             DateTime now = DateTime.Now;
-            if (e.Start <= now) return "Now · " + (int)Math.Ceiling((e.End - now).TotalMinutes) + " min left";
+            if (e.Start <= now) return AppLanguage.Format("Now · {0} min left", (int)Math.Ceiling((e.End - now).TotalMinutes));
             TimeSpan d = e.Start - now;
-            string when = e.Start.ToString("h:mm tt") + (e.Start.Date != now.Date ? " " + e.Start.ToString("ddd") : "");
-            if (d.TotalMinutes < 60) return "in " + (int)Math.Ceiling(d.TotalMinutes) + " min · " + when;
-            if (d.TotalHours < 12) return "in " + (int)d.TotalHours + " h " + d.Minutes + " min · " + when;
+            string when = AppLanguage.FormatTime(e.Start) + (e.Start.Date != now.Date ? " " + AppLanguage.WeekdayShort(e.Start.DayOfWeek) : "");
+            if (d.TotalMinutes < 60) return AppLanguage.Format("in {0} min · {1}", (int)Math.Ceiling(d.TotalMinutes), when);
+            if (d.TotalHours < 12) return AppLanguage.Format("in {0} h {1} min · {2}", (int)d.TotalHours, d.Minutes, when);
             return when;
         }
 

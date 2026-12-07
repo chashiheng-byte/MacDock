@@ -98,8 +98,8 @@ namespace MacDock
         {
             WxData d = WeatherFeed.Data;
             if (d == null || d.DMax == null || d.DMin == null || d.DCode == null || day >= Math.Min(d.DMax.Length, Math.Min(d.DMin.Length, d.DCode.Length))) { say("The saved forecast doesn't reach that day."); return; }
-            string when = day == 0 ? "Today" : day == 1 ? "Tomorrow" : DateTime.Today.AddDays(day).ToString("dddd");
-            say(when + ": " + WidgetCondition(d.DCode[day]).ToLowerInvariant() + ", high " + WeatherFeed.Deg(d.DMax[day]) + "°, low " + WeatherFeed.Deg(d.DMin[day]) + "°.");
+            string when = day == 0 ? AppLanguage.Text("Today") : day == 1 ? AppLanguage.Text("Tomorrow") : AppLanguage.WeekdayFull(DateTime.Today.AddDays(day).DayOfWeek);
+            say(AppLanguage.Format("{0}: {1}, high {2}°, low {3}°.", when, AppLanguage.Text(WidgetCondition(d.DCode[day])), WeatherFeed.Deg(d.DMax[day]), WeatherFeed.Deg(d.DMin[day])));
         }
     }
 }

@@ -92,7 +92,7 @@ namespace MacDock
 
         CalculatorApp() : base(Target)
         {
-            Text = "Calculator";
+            Text = AppLanguage.Text("Calculator");
             AutoScaleMode = AutoScaleMode.None;
             item = DeskWidgets.CalculatorWidget() ?? own;
             if (!historyRead)

@@ -1,5 +1,7 @@
 # MacDock
 
+**English** | [简体中文](README.zh-CN.md)
+
 A macOS-style desktop shell for Windows 11, written in C# (WinForms). It builds with the compiler that ships with Windows, so no SDK is needed.
 
 By [@gadgetcue](https://github.com/gadgetcue) · [YouTube](https://www.youtube.com/@gadgetcue) · [Instagram](https://www.instagram.com/gadgetcue) · Telegram
@@ -11,6 +13,13 @@ See the [changelog](CHANGELOG.md) for what's new in v3.4.0.
 ![Dock magnification](docs/v3.4/mockups/clip-magnify.gif)
 
 All pictures and clips are real captures of v3.4 on Windows 11, shown in a MacBook mockup.
+
+## Recent highlights & improvements
+- **Simplified Chinese localization**: Full Simplified Chinese UI out of the box (switchable between Simplified Chinese and English anytime in *Settings > General > Language*).
+- **Silent Background Apps (system tray) panel & status bar sync**: On Windows 11, background tray apps are read silently from Windows' `NotifyIconSettings` without flashing the native hidden-icons flyout; apps pinned to the menu bar appear and disappear automatically as they start or exit; right-clicking any tray icon opens a macOS frosted context menu right at the cursor with **Open**, **Pin / Unpin**, **Quit**, **Force Quit**, and **Native tray menu**.
+- **macOS top-right notification banners & desktop IM support**: Top-right frosted notification banners are enabled by default alongside the Dynamic Island, including desktop chat apps (WeChat / Weixin, QQ, WeCom, DingTalk, Feishu / Lark, Slack, Discord, Telegram) via standard Shell Hook & popup monitoring — clicking a banner focuses the chat window directly.
+- **Unified liquid frosted glass Launchpad**: The Applications panel now shares the same live translucent frosted glass material and lit rim as the Dock.
+- **More reliable Genie animations & smooth window closing**: Improved Genie minimize/restore coverage for Electron/custom-titlebar apps and background windows, plus hover stand-in and background snapshot safeguards so clicking a window's top-right close button never stalls.
 
 ## What's new in 3.4
 - **Island timer**: a ruler to set the time, a running view and a compact dial in the pill. One timer and stopwatch shared with the desktop widgets; alert tones are off by default.

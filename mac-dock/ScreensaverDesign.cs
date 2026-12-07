@@ -116,7 +116,7 @@ namespace MacDock
         {
             if (!State.ShowAlarm || at == DateTime.MinValue) return;
             bool h24 = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");
-            string time = at.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), half = h24 ? "" : at.ToString("tt", CultureInfo.InvariantCulture);
+            string time = at.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), half = h24 ? "" : at.ToString("tt", AppLanguage.DisplayCulture);
             double a = Measure(time, size, "Inter-SemiBold"), b = half == "" ? 0 : Measure(half, size * 0.74, "Inter-SemiBold") + size * 0.08, left = x - (a + b) * align;
             T(ink, time, size, left, baseline);
             if (half != "") T(ink, half, size * 0.74, left + a + size * 0.08, baseline);
@@ -145,10 +145,10 @@ namespace MacDock
         {
             T(Red, Day(now, "MMMM").ToUpperInvariant(), 82, x0 + 74, 178, 0, "Inter-Bold");
             var first = new DateTime(now.Year, now.Month, 1);
-            int start = (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek, lead = ((int)first.DayOfWeek - start + 7) % 7;
+            int start = (int)AppLanguage.FirstDayOfWeek, lead = ((int)first.DayOfWeek - start + 7) % 7;
             int days = DateTime.DaysInMonth(now.Year, now.Month), rows = (lead + days + 6) / 7;
             double pitch = rows > 5 ? 122 : 147;
-            for (int i = 0; i < 7; i++) T((start + i) % 7 == 0 ? Grey : White, CultureInfo.InvariantCulture.DateTimeFormat.DayNames[(start + i) % 7].Substring(0, 1), 73, x0 + 104 + i * 140.2, 326, 0.5);
+            for (int i = 0; i < 7; i++) T((start + i) % 7 == 0 ? Grey : White, AppLanguage.WeekdayInitial((DayOfWeek)((start + i) % 7)), 73, x0 + 104 + i * 140.2, 326, 0.5);
             for (int d = 1; d <= days; d++)
             {
                 int cell = lead + d - 1;

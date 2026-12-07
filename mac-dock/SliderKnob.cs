@@ -19,13 +19,14 @@ namespace MacDock
 
         // "s" is the DPI factor; "value" is 0..1 along the track; "fill" and "rest" are the track's two colours.
         // "key" names the slider across redraws; "repaint" draws it again for the next step of the press animation.
-        public static void Draw(Graphics g, RectangleF track, double value, bool held, float s, Color fill, Color rest, object key = null, Action repaint = null)
+        public static void Draw(Graphics g, RectangleF track, double value, bool held, float s, Color fill, Color rest, object key = null, Action repaint = null, float knobScale = 1f)
         {
             float t = (float)Step(key, held, repaint);
-            float edge = Math.Min(10 * s, track.Width / 2);
+            float ks = knobScale <= 0 ? 1f : knobScale;
+            float edge = Math.Min(10 * s * ks, track.Width / 2);
             float end = track.Left + track.Width * (float)Math.Max(0, Math.Min(1, value));
             float x = Math.Max(track.Left + edge, Math.Min(track.Right - edge, end));
-            float w = (28 + 10 * t) * s, h = (18 + 6 * t) * s, cy = track.Top + track.Height / 2;
+            float w = (28 + 10 * t) * s * ks, h = (18 + 6 * t) * s * ks, cy = track.Top + track.Height / 2;
             var k = new RectangleF(x - w / 2, cy - h / 2, w, h);
             GraphicsState state = g.Save();
             g.SmoothingMode = SmoothingMode.AntiAlias;

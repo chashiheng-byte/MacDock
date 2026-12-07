@@ -9,7 +9,7 @@ namespace MacDock
 {
     static class IslandGlass
     {
-        public static byte Floor { get { return Styles.ClearWidgets ? (byte)72 : (byte)176; } } // alpha of the black shell when fully open
+        public static byte Floor { get { return Styles.ClearWidgets ? (byte)112 : (byte)218; } } // deep obsidian dark glass when fully open
 
         // A soft drop shadow: thin layers that add up towards the edge, so it has no visible border.
         public static void Shadow(Graphics g, RectangleF pill, float radius, float strength)

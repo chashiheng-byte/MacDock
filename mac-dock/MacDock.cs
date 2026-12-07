@@ -226,8 +226,7 @@ System.Threading.ThreadPool.QueueUserWorkItem(_ => { try { var sw = Stopwatch.St
 try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal; } catch { } // stay responsive while builds load the PC
             System.Threading.Thread.CurrentThread.Priority = System.Threading.ThreadPriority.AboveNormal; // the UI thread draws every animation frame: a busy PC or our own background work must not delay one
             try { RegisterApplicationRestart("--wait", 4 | 8); } catch (Exception ex) { Log(ex); } // not after Windows updates or reboots
-            // Keep up to 150 MB resident (hard minimum, soft maximum) so builds cannot page the dock out to disk.
-            try { bool ok = SetProcessWorkingSetSizeEx(Process.GetCurrentProcess().Handle, (IntPtr)(150L << 20), (IntPtr)(768L << 20), 1 | 8); Log("working set minimum 150 MB: " + (ok ? "set" : "failed " + Marshal.GetLastWin32Error())); } catch (Exception ex) { Log(ex); }
+            // Leave working set sizing to Windows so cold startup pages can be paged out naturally instead of pinning 150 MB.
             SetUi.EnsureAutostart(); Program.T("autostart"); // only applies the choice made in the installer or Settings
 Typography.Configure(AppPaths.Config); Program.T("typo");
 
@@ -289,7 +288,6 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     T("island-shown"); Feed.Start(); T("feed-started");
                     Displays.Start(); // monitor list is read in the background and re-read on display changes
                     Panels.WarmControlCenter();
-                    Panels.PrewarmPanels(() => { Rectangle sc = TopBar.BarScreen().Bounds; return new Point(sc.Right - 180, sc.Top + TopBar.BarHeight); }, TopBar.BarHeight);
                     var watchdog = new Timer { Interval = 2000 };
                     watchdog.Tick += (s, e) =>
                     {
@@ -299,8 +297,8 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                             Fullscreen.Update();
                             if (Fullscreen.Active) return; // a fullscreen app owns the display: leave dock, bar and island hidden
                             if (IslandEntry.IsOpen || IslandSheet.IsOpen || ScreenCapture.Selecting) return; // re-raising would flash over the typing box or the screenshot picker
-                            if (!dock.Visible) { dock.Show(); dock.Reassert(); }
-                            else if (!PopAnim.Busy) DockForm.KeepOnTop(dock);
+                            if (!dock.Visible && dock.ShouldBeVisible) { dock.Show(); dock.Reassert(); }
+                            else if (dock.Visible && !PopAnim.Busy) DockForm.KeepOnTop(dock);
                             if (!bar.Visible && bar.StaysVisible) bar.Show();
                             if (PopAnim.Busy) return; // re-ordering windows mid-animation delays a frame; the next tick does it
                             DockForm.KeepOnTop(bar);
@@ -316,7 +314,6 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     MissionControl.PrewarmSoon(4000);
                     StageManager.Start();
                     DeskWidgets.Start();
-                    SettingsForm.PrewarmSoon(9000);
                     TaskMgr.PrewarmFonts(6000);
                     PcAuto.Start();
                     QuickLook.Start();
@@ -910,9 +907,8 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         static void ReadDockSwitches()
         {
             ShowDockOn = true;  // never fully hidden by the "show dock" switch
-            string ah = SetCfg.Get("auto-hide-dock");
-            for (int i = 0; ah == null && i < 5; i++) { System.Threading.Thread.Sleep(100); ah = SetCfg.Get("auto-hide-dock"); } // file may be briefly locked at startup
-            AutoHideOn = ah != null && SetCfg.GetBool("auto-hide-dock", false);
+            // SetCfg.Get caches missing keys as null immediately; do not sleep 500 ms on the UI thread when @auto-hide-dock is unset.
+            AutoHideOn = SetCfg.GetBool("auto-hide-dock", false);
         }
 
 
@@ -1981,11 +1977,35 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
+        internal bool ShouldBeVisible { get { return ShowDockOn && !AutoHideOn && !hideForApp; } }
+
         // Puts a window back above every other window without moving or activating it.
+        // Skips SetWindowPos whenever only MacDock's own windows sit above it, preventing the 2 s watchdog
+        // from reshuffling Dock / TopBar / Island + LiveBlur Z-order and causing DWM blur flashes.
         internal static void KeepOnTop(Form f)
         {
-            if (f != null && f.IsHandleCreated && (!f.Visible || NativeMethods.GetWindow(f.Handle, 3) != IntPtr.Zero)) // skip when already above everything: re-asserting shuffles bar/island every tick (flash)
-                SetWindowPos(f.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0200); // NOMOVE|NOSIZE|NOACTIVATE|NOOWNERZORDER
+            if (f == null || !f.IsHandleCreated) return;
+            if (!f.Visible) return;
+            IntPtr h = f.Handle;
+            if ((NativeMethods.GetWindowLong(h, -20) & 0x8) != 0) // already WS_EX_TOPMOST
+            {
+                uint selfPid = (uint)Process.GetCurrentProcess().Id;
+                bool foreignAbove = false;
+                IntPtr cur = NativeMethods.GetWindow(h, 3); // GW_HWNDPREV
+                int steps = 0;
+                while (cur != IntPtr.Zero && steps++ < 64)
+                {
+                    if (NativeMethods.IsWindowVisible(cur))
+                    {
+                        uint pid;
+                        NativeMethods.GetWindowThreadProcessId(cur, out pid);
+                        if (pid != 0 && pid != selfPid) { foreignAbove = true; break; }
+                    }
+                    cur = NativeMethods.GetWindow(cur, 3);
+                }
+                if (!foreignAbove) return;
+            }
+            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0200); // NOMOVE|NOSIZE|NOACTIVATE|NOOWNERZORDER
         }
 
         // After sleep, unlock or a display change: re-place the dock, hide the taskbar again and redraw.
@@ -2612,12 +2632,11 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
             if (it.Kind == Kind.App) hoverMute = it.Key;
             Program.Mark = "Activate:closing-preview"; if (preview != null) preview.Close(); Program.Mark = "Activate:preview-closed";
             // Clicking a dock item while Launchpad or Mission Control is open closes it, then the item opens as usual.
-            if (it.Kind != Kind.Mission && it.Kind != Kind.Launchpad) MissionControl.DismissForLaunch();
+            if (it.Kind != Kind.Mission && it.Kind != Kind.Launchpad && it.Kind != Kind.Start) MissionControl.DismissForLaunch();
 
             if (it.Kind == Kind.Start)
             {
-                NativeMethods.keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
-                NativeMethods.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                MissionControl.Toggle(true);
                 return;
             }
             if (it.Kind == Kind.Launchpad) { MissionControl.Toggle(true); return; }
@@ -2666,6 +2685,13 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
             {
                 Program.Mark = "Activate:focus " + it.Target;
                 WinUtil.Focus(target);
+            }
+            else if (it.Kind == Kind.App && TrayIcons.TryWakeRunningApp(it.Target, it.Label))
+            {
+                // Tray-resident apps (e.g. Weixin / WeChat closed to system tray) are already running:
+                // wake the logged-in instance instead of spawning a new login window.
+                Program.Mark = "Activate:wake-tray " + it.Target;
+                it.BounceVelocity = LaunchSpeed * 0.55;
             }
             else
             {
@@ -3003,7 +3029,14 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
 
                 if (it.Kind == Kind.Widget) Widgets.AddMenu(list, it, PointToScreen(new Point((int)(it.Rect.Left + it.Rect.Width / 2), CardAnchorY(it))));
                 if (it.Kind == Kind.Start)
+                {
+                    list.Add(MenuEntry.Item("Open Windows Start Menu", null, () =>
+                    {
+                        NativeMethods.keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
+                        NativeMethods.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+                    }));
                     list.Add(MenuEntry.Item("Hide Start Icon", null, () => SetStartIcon(false)));
+                }
                 if (it.Kind == Kind.Split && it.Members != null)
                 {
                     var toPin = it.Members.Where(m => m.Entry == null && m.Kind == Kind.App).Select(m => m.Target).ToList();
@@ -3607,16 +3640,28 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                 return bare;
             }
 
+            // Solid square tiles (Windows UWP / Store apps like Maps, Movies & TV, Cortana):
+            // reshape into a full macOS squircle with a refined vertical gradient instead of boxing a square inside a white plate.
+            Rectangle sqBox;
+            Color sqBg;
+            bool hasSolidBg;
+            if (IsSquareTile(icon, out sqBox, out sqBg, out hasSolidBg))
+            {
+                Bitmap reshaped = ReshapeSquareTile(icon, sqBox, sqBg, hasSolidBg, S);
+                icon.Dispose();
+                return reshaped;
+            }
+
             Color top, bottom;
             if (AverageLuminance(icon) > 0.72)
             {
-                top = Color.FromArgb(92, 98, 120);
-                bottom = Color.FromArgb(40, 43, 58);
+                top = Color.FromArgb(84, 90, 110);
+                bottom = Color.FromArgb(38, 42, 56);
             }
             else
             {
                 top = Color.FromArgb(255, 255, 255);
-                bottom = Color.FromArgb(205, 211, 224);
+                bottom = Color.FromArgb(234, 238, 246);
             }
 
             var tile = new Bitmap(S, S);
@@ -3629,17 +3674,202 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                 var rect = new RectangleF(1.5f, 1.5f, S - 3, S - 3);
                 using (GraphicsPath path = RoundedRect(rect, S * 0.225f))
                 using (var fill = new LinearGradientBrush(rect, top, bottom, 90f))
-                using (var rim = new Pen(Color.FromArgb(120, 255, 255, 255), 1.5f))
+                using (var rim = new Pen(Color.FromArgb(140, 255, 255, 255), 1.3f))
                 {
                     g.FillPath(fill, path);
                     g.DrawPath(rim, path);
                 }
 
-                float inner = S * 0.66f;
+                float inner = S * 0.68f;
                 g.DrawImage(icon, (S - inner) / 2f, (S - inner) / 2f, inner, inner);
             }
             icon.Dispose();
             return tile;
+        }
+
+        static Color ShiftTone(Color c, float delta)
+        {
+            if (delta >= 0)
+            {
+                int r = (int)Math.Min(255, c.R + (255 - c.R) * delta);
+                int g = (int)Math.Min(255, c.G + (255 - c.G) * delta);
+                int b = (int)Math.Min(255, c.B + (255 - c.B) * delta);
+                return Color.FromArgb(255, r, g, b);
+            }
+            float k = Math.Max(0f, 1f + delta);
+            return Color.FromArgb(255, (int)(c.R * k), (int)(c.G * k), (int)(c.B * k));
+        }
+
+        static int ChannelDist(Color a, Color b)
+        {
+            return Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+        }
+
+        static bool IsSquareTile(Bitmap icon, out Rectangle bounds, out Color solidBg, out bool hasSolidBg)
+        {
+            bounds = Rectangle.Empty;
+            solidBg = Color.Empty;
+            hasSolidBg = false;
+            try
+            {
+                int w = icon.Width, h = icon.Height, minX = w, minY = h, maxX = -1, maxY = -1;
+                for (int y = 0; y < h; y += 2)
+                    for (int x = 0; x < w; x += 2)
+                        if (icon.GetPixel(x, y).A > 100)
+                        {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x;
+                            if (y < minY) minY = y; if (y > maxY) maxY = y;
+                        }
+                if (maxX < 0) return false;
+                int bw = Math.Min(w - minX, maxX - minX + 2), bh = Math.Min(h - minY, maxY - minY + 2);
+                if (bw < w * 0.45 || bh < h * 0.45 || Math.Abs(bw - bh) > Math.Max(bw, bh) * 0.14) return false;
+
+                int inset = Math.Max(1, Math.Min(3, bw / 20));
+                int cx0 = Math.Min(w - 1, minX + inset), cy0 = Math.Min(h - 1, minY + inset);
+                int cx1 = Math.Max(0, minX + bw - 1 - inset), cy1 = Math.Max(0, minY + bh - 1 - inset);
+                int opaqueCorners = 0;
+                if (icon.GetPixel(cx0, cy0).A > 180) opaqueCorners++;
+                if (icon.GetPixel(cx1, cy0).A > 180) opaqueCorners++;
+                if (icon.GetPixel(cx0, cy1).A > 180) opaqueCorners++;
+                if (icon.GetPixel(cx1, cy1).A > 180) opaqueCorners++;
+                if (opaqueCorners < 3) return false;
+
+                int solid = 0, total = 0;
+                for (int y = minY; y < minY + bh; y += 2)
+                    for (int x = minX; x < minX + bw; x += 2) { total++; if (icon.GetPixel(x, y).A > 200) solid++; }
+                if (total == 0 || solid < total * 0.85) return false;
+
+                bounds = new Rectangle(minX, minY, bw, bh);
+
+                // Sample a ring just inside the tile border to detect uniform UWP accent-color backgrounds.
+                var border = new List<Color>();
+                int ring = Math.Max(2, bw / 14);
+                int bx0 = Math.Min(w - 1, minX + ring), bx1 = Math.Max(0, minX + bw - 1 - ring);
+                int by0 = Math.Min(h - 1, minY + ring), by1 = Math.Max(0, minY + bh - 1 - ring);
+                for (int x = bx0; x <= bx1; x += 2) { border.Add(icon.GetPixel(x, by0)); border.Add(icon.GetPixel(x, by1)); }
+                for (int y = by0; y <= by1; y += 2) { border.Add(icon.GetPixel(bx0, y)); border.Add(icon.GetPixel(bx1, y)); }
+                if (border.Count > 0)
+                {
+                    Color best = border[0];
+                    int bestCount = 0;
+                    for (int i = 0; i < border.Count; i++)
+                    {
+                        Color c = border[i];
+                        if (c.A < 200) continue;
+                        int cnt = 0;
+                        for (int j = 0; j < border.Count; j++)
+                            if (border[j].A >= 200 && ChannelDist(c, border[j]) <= 24) cnt++;
+                        if (cnt > bestCount) { bestCount = cnt; best = c; }
+                    }
+                    if (bestCount >= border.Count * 72 / 100)
+                    {
+                        int sr = 0, sg = 0, sb = 0, sc = 0;
+                        for (int i = 0; i < border.Count; i++)
+                            if (border[i].A >= 200 && ChannelDist(best, border[i]) <= 24) { sr += border[i].R; sg += border[i].G; sb += border[i].B; sc++; }
+                        if (sc > 0) { solidBg = Color.FromArgb(255, sr / sc, sg / sc, sb / sc); hasSolidBg = true; }
+                    }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static Bitmap ReshapeSquareTile(Bitmap icon, Rectangle box, Color solidBg, bool hasSolidBg, int S)
+        {
+            var dst = new Bitmap(S, S, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (Graphics g = Graphics.FromImage(dst))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.Clear(Color.Transparent);
+
+                var rect = new RectangleF(1.5f, 1.5f, S - 3, S - 3);
+                float rad = S * 0.225f;
+
+                if (hasSolidBg)
+                {
+                    // Detect foreground glyph bounds inside the solid UWP tile.
+                    int gx0 = box.Right, gy0 = box.Bottom, gx1 = box.Left - 1, gy1 = box.Top - 1;
+                    int margin = Math.Max(2, box.Width / 16);
+                    for (int y = box.Top + margin; y < box.Bottom - margin; y++)
+                        for (int x = box.Left + margin; x < box.Right - margin; x++)
+                        {
+                            Color c = icon.GetPixel(x, y);
+                            if (c.A > 120 && ChannelDist(c, solidBg) > 32)
+                            {
+                                if (x < gx0) gx0 = x; if (x > gx1) gx1 = x;
+                                if (y < gy0) gy0 = y; if (y > gy1) gy1 = y;
+                            }
+                        }
+
+                    using (GraphicsPath path = RoundedRect(rect, rad))
+                    {
+                        Color top = ShiftTone(solidBg, 0.16f);
+                        Color bottom = ShiftTone(solidBg, -0.15f);
+                        using (var fill = new LinearGradientBrush(rect, top, bottom, 90f))
+                            g.FillPath(fill, path);
+
+                        int gw = gx1 - gx0 + 1, gh = gy1 - gy0 + 1;
+                        if (gx1 >= gx0 && gw >= 4 && gh >= 4 && gw < box.Width * 0.78f && gh < box.Height * 0.78f)
+                        {
+                            // Extract the centered glyph with smooth alpha matting against the solid UWP backdrop, then scale nicely.
+                            int pad = 2;
+                            int sx = Math.Max(box.Left, gx0 - pad), sy = Math.Max(box.Top, gy0 - pad);
+                            int sw = Math.Min(box.Right - sx, gw + pad * 2), sh = Math.Min(box.Bottom - sy, gh + pad * 2);
+                            using (var glyph = new Bitmap(sw, sh, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                            {
+                                for (int y = 0; y < sh; y++)
+                                    for (int x = 0; x < sw; x++)
+                                    {
+                                        Color c = icon.GetPixel(sx + x, sy + y);
+                                        int d = ChannelDist(c, solidBg);
+                                        int a = d <= 16 ? 0 : d >= 44 ? c.A : (c.A * (d - 16) / 28);
+                                        glyph.SetPixel(x, y, Color.FromArgb(a, c.R, c.G, c.B));
+                                    }
+                                float targetSpan = S * 0.54f;
+                                float scale = targetSpan / Math.Max(sw, sh);
+                                float dw = sw * scale, dh = sh * scale;
+                                g.SetClip(path);
+                                g.DrawImage(glyph, (S - dw) / 2f, (S - dh) / 2f, dw, dh);
+                                g.ResetClip();
+                            }
+                        }
+                        else
+                        {
+                            g.SetClip(path);
+                            using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                            {
+                                ia.SetWrapMode(WrapMode.TileFlipXY);
+                                g.DrawImage(icon, new Rectangle(1, 1, S - 2, S - 2), box.X, box.Y, box.Width, box.Height, GraphicsUnit.Pixel, ia);
+                            }
+                            g.ResetClip();
+                        }
+
+                        // Subtle macOS top sheen & inner rim.
+                        using (var sheen = new LinearGradientBrush(rect, Color.FromArgb(36, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f))
+                            g.FillPath(sheen, path);
+                        using (var rim = new Pen(Color.FromArgb(85, 255, 255, 255), 1.2f))
+                            g.DrawPath(rim, path);
+                    }
+                }
+                else
+                {
+                    using (GraphicsPath path = RoundedRect(rect, rad))
+                    {
+                        g.SetClip(path);
+                        using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                        {
+                            ia.SetWrapMode(WrapMode.TileFlipXY);
+                            g.DrawImage(icon, new Rectangle(1, 1, S - 2, S - 2), box.X, box.Y, box.Width, box.Height, GraphicsUnit.Pixel, ia);
+                        }
+                        g.ResetClip();
+                        using (var rim = new Pen(Color.FromArgb(75, 255, 255, 255), 1.2f))
+                            g.DrawPath(rim, path);
+                    }
+                }
+            }
+            return dst;
         }
 
         // A "full tile" icon: transparent corners, and a large, almost solid, roughly square body (bounds filled > 85%).

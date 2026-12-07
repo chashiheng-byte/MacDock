@@ -265,7 +265,7 @@ namespace MacDock
             Text(g, Degrees(d.Temp), 62 * s, false, white, left + 8 * s, y, w, 70 * s, StringAlignment.Center); y += 70 * s;
             Icon(g, d.Code, d.Day, left + 40 * s, y - 40 * s, 2.2f * s, a);
             Text(g, Condition(d.Code), 15 * s, true, white, left, y, w, 20 * s, StringAlignment.Center); y += 21 * s;
-            if (d.DMax.Length > 0) Text(g, "H:" + Degrees(d.DMax[0]) + "  L:" + Degrees(d.DMin[0]) + "  ·  Feels like " + Degrees(d.Feels), 13 * s, false, white, left, y, w, 18 * s, StringAlignment.Center);
+            if (d.DMax.Length > 0) Text(g, AppLanguage.Format("H:{0}  L:{1}  ·  Feels like {2}", Degrees(d.DMax[0]), Degrees(d.DMin[0]), Degrees(d.Feels)), 13 * s, false, white, left, y, w, 18 * s, StringAlignment.Center);
             y += 28 * s;
 
             // the next 24 hours, in two rows of twelve
@@ -299,13 +299,13 @@ namespace MacDock
                 double span = Math.Max(1, high - low);
                 var box = new RectangleF(left, y, w, 32 * s + days * 32 * s);
                 Panel(g, box, s, a);
-                Text(g, days + "-DAY FORECAST", 10 * s, true, dim, left + 12 * s, y + 6 * s, w - 24 * s, 16 * s);
+                Text(g, AppLanguage.Format("{0}-DAY FORECAST", days), 10 * s, true, dim, left + 12 * s, y + 6 * s, w - 24 * s, 16 * s);
                 float ry = y + 28 * s;
                 for (int i = 0; i < days; i++, ry += 32 * s)
                 {
                     using (var line = new Pen(A(Color.FromArgb(36, 255, 255, 255), a), 1f)) g.DrawLine(line, left + 12 * s, ry, left + w - 12 * s, ry);
                     DateTime day = WeatherFeed.At(d.DTime[i]);
-                    Text(g, i == 0 ? "Today" : day.ToString("ddd", CultureInfo.InvariantCulture), 14 * s, true, white, left + 12 * s, ry, 52 * s, 32 * s);
+                    Text(g, i == 0 ? "Today" : AppLanguage.WeekdayShort(day.DayOfWeek), 14 * s, true, white, left + 12 * s, ry, 52 * s, 32 * s);
                     int rain = d.DRain[i];
                     Icon(g, d.DCode[i], true, left + 80 * s, ry + (rain >= 20 ? 12 : 16) * s, (rain >= 20 ? 0.8f : 0.95f) * s, a);
                     if (rain >= 20) Text(g, rain + "%", 9.5f * s, true, A(Rgb(0x8FE0FF), a), left + 60 * s, ry + 20 * s, 40 * s, 12 * s, StringAlignment.Center);
@@ -328,10 +328,10 @@ namespace MacDock
 
             // details
             float half = (w - 10 * s) / 2, th = 82 * s;
-            string[] compass = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+            string[] compass = AppLanguage.IsChinese ? new[] { "北", "东北", "东", "东南", "南", "西南", "西", "西北" } : new[] { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
             Detail(g, left, y, half, th, s, a, "FEELS LIKE", Degrees(d.Feels), Math.Abs(d.Feels - d.Temp) < 1.5 ? "Same as actual" : d.Feels > d.Temp ? "Warmer than it is" : "Colder than it is", -1);
             Detail(g, left + half + 10 * s, y, half, th, s, a, "PRECIPITATION", (d.DRain.Length > 0 ? d.DRain[0] : 0) + "%", "Chance today", -1); y += th + 10 * s;
-            Detail(g, left, y, half, th, s, a, "WIND", WeatherFeed.Speed(d.Wind), "From " + compass[(int)Math.Round(d.WindDir / 45.0) % 8], -1);
+            Detail(g, left, y, half, th, s, a, "WIND", WeatherFeed.Speed(d.Wind), AppLanguage.Format("From {0}", compass[(int)Math.Round(d.WindDir / 45.0) % 8]), -1);
             Detail(g, left + half + 10 * s, y, half, th, s, a, "HUMIDITY", Math.Round(d.Humidity) + "%", "Relative humidity", -1); y += th + 10 * s;
             Detail(g, left, y, half, th, s, a, "UV INDEX", Math.Round(d.Uv).ToString(), d.Uv < 3 ? "Low" : d.Uv < 6 ? "Moderate" : d.Uv < 8 ? "High" : d.Uv < 11 ? "Very high" : "Extreme", (float)(d.Uv / 11));
             Detail(g, left + half + 10 * s, y, half, th, s, a, "AIR QUALITY (US)", d.Aqi < 0 ? "--" : Math.Round(d.Aqi).ToString(),
@@ -353,13 +353,13 @@ namespace MacDock
                     DateTime t = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, z);
                     Panel(g, new RectangleF(left, y, w, 34 * s), s, a);
                     Text(g, part.Trim(), 13 * s, true, white, left + 12 * s, y, w / 2, 34 * s);
-                    Text(g, (t.Date > DateTime.Today ? "Tomorrow  " : t.Date < DateTime.Today ? "Yesterday  " : "") + WeatherFeed.Clock(t), 13 * s, true, white, left, y, w - 12 * s, 34 * s, StringAlignment.Far);
+                    Text(g, (t.Date > DateTime.Today ? AppLanguage.Text("Tomorrow") + "  " : t.Date < DateTime.Today ? AppLanguage.Text("Yesterday") + "  " : "") + WeatherFeed.Clock(t), 13 * s, true, white, left, y, w - 12 * s, 34 * s, StringAlignment.Far);
                     y += 38 * s;
                 }
             }
 
             refresh = new RectangleF(left, y, w, 28 * s);
-            Text(g, (WeatherFeed.Failed ? "Could not reach Open-Meteo · " : "") + "Updated " + WeatherFeed.Clock(d.Fetched.ToLocalTime()) + " · Open-Meteo · Refresh", 11 * s, false, dim, left, y, w, 28 * s, StringAlignment.Center);
+            Text(g, (WeatherFeed.Failed ? AppLanguage.Text("Could not reach Open-Meteo · ") : "") + AppLanguage.Format("Updated {0} · Open-Meteo · Refresh", WeatherFeed.Clock(d.Fetched.ToLocalTime())), 11 * s, false, dim, left, y, w, 28 * s, StringAlignment.Center);
             return y + 34 * s - top;
         }
 

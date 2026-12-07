@@ -222,13 +222,17 @@ namespace MacDock
             var card = new RectangleF(pill.Left + IslandTheme.CardInset, pill.Top + y + 2, pill.Width - 2 * IslandTheme.CardInset, MediaCardH - 8);
             DrawCard(g, card, alpha);
 
-            float art = 36 * Ds, ax = card.Left + 10, ay = card.Top + 6 * Ds;
-            DrawArt(g, new RectangleF(ax, ay, art, art), 9 * Ds, alpha);
-            float tx = ax + art + 10 * Ds, visW = 28 * Ds, tw = card.Right - tx - visW - 18;
+            float art = 38 * Ds, ax = card.Left + 12, ay = card.Top + 8 * Ds;
+            var artRect = new RectangleF(ax, ay, art, art);
+            DrawArt(g, artRect, 9 * Ds, alpha);
+            using (var ap = Layered.RoundedRect(RectangleF.Inflate(artRect, -0.5f, -0.5f), 9 * Ds))
+            using (var ar = new Pen(A(Color.FromArgb(36, 255, 255, 255), alpha), 1f))
+                g.DrawPath(ar, ap);
+            float tx = ax + art + 10 * Ds, visW = 28 * Ds, tw = card.Right - tx - visW - 20;
             DrawRich(g, Typography.Safe(m.Title ?? ""), Typography.FontFor(boldFont, Typography.Safe(m.Title ?? "")), white, new RectangleF(tx, ay, tw, 20 * Ds), left);
-            DrawRich(g, Typography.Safe(m.Artist ?? ""), Typography.FontFor(nameFont, Typography.Safe(m.Artist ?? "")), gray, new RectangleF(tx, ay + 18 * Ds, tw, 18 * Ds), left);
+            DrawRich(g, Typography.Safe(m.Artist ?? ""), Typography.FontFor(nameFont, Typography.Safe(m.Artist ?? "")), gray, new RectangleF(tx, ay + 19 * Ds, tw, 18 * Ds), left);
             hits.Add(new Hit { Rect = Rectangle.Round(new RectangleF(ax, ay, tx + tw - ax, art)), Click = () => ExpandCard("media"), Expands = "media" }); // the full view's cover opens the app
-            DrawVisualizer(g, new RectangleF(card.Right - 10 - visW, ay + art / 2f - 10 * Ds, visW, 20 * Ds), alpha);
+            DrawVisualizer(g, new RectangleF(card.Right - 12 - visW, ay + art / 2f - 10 * Ds, visW, 20 * Ds), alpha);
 
             float cy = ay + art + 2 * Ds;
             scrubRect = Rectangle.Empty;

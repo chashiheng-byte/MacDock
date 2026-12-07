@@ -235,7 +235,7 @@ namespace MacDock
         {
             bool folder = Directory.Exists(path);
             if (!folder && !File.Exists(path)) return;
-            if (MacSheet.Show(this, "Move to the Recycle Bin?", "“" + Text + "” will be moved to the Recycle Bin.", "Move to Bin", null, true) == null) return;
+            if (MacSheet.Show(this, "Move to the Recycle Bin?", AppLanguage.Format("“{0}” will be moved to the Recycle Bin.", Text), "Move to Bin", null, true) == null) return;
             string doomed = path;
             StopMedia();
             if (media != null) media.Source = null;
@@ -353,7 +353,7 @@ namespace MacDock
             if (pages.Count < 2) return;
             var pill = new Rectangle(Side + (ClientSize.Width - Side) / 2 - P(64), ClientSize.Height - P(34), P(128), P(24));
             using (GraphicsPath p = Round(pill, P(12))) using (var b = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) g.FillPath(b, p);
-            Say(g, "Page " + (PageNow() + 1) + " of " + pages.Count, new Rectangle(pill.X, pill.Y + P(4), pill.Width, P(18)), Typography.Secondary(), Color.White);
+            Say(g, AppLanguage.Format("Page {0} of {1}", PageNow() + 1, pages.Count), new Rectangle(pill.X, pill.Y + P(4), pill.Width, P(18)), Typography.Secondary(), Color.White);
         }
 
         // ---------- several items ----------
@@ -587,7 +587,7 @@ namespace MacDock
             using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, 0, Strip, ClientSize.Width, MarkBand);
             int n = 16;
             var wide = new int[n];
-            for (int i = 0; i < n; i++) wide[i] = i >= 7 && i < 13 ? P(20) : TextRenderer.MeasureText(MarkLabel(i), Typography.Secondary()).Width + P(8);
+            for (int i = 0; i < n; i++) wide[i] = i >= 7 && i < 13 ? P(20) : SetText.MeasureText(MarkLabel(i), Typography.Secondary(), new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + P(8);
             float unit = Math.Min(1f, (ClientSize.Width - P(16)) / (float)wide.Sum());
             int x = P(8);
             for (int i = 0; i < n; i++)

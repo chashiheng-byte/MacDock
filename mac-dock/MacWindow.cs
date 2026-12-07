@@ -88,9 +88,10 @@ namespace MacDock
             s = AppLanguage.Text(s);
             s = Typography.Safe(s);
             f = Typography.FontFor(f, s);
-            g.TextRenderingHint = f.SizeInPoints >= 14f ? System.Drawing.Text.TextRenderingHint.AntiAlias : System.Drawing.Text.TextRenderingHint.AntiAliasGridFit; // GDI takes its smoothing from this: grayscale, no colour fringes on see-through windows
-            s = AppLanguage.Text(s);
-            TextRenderer.DrawText(g, s, Typography.FontFor(f, s), r, c, extra | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
+            var old = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; // GDI TextRenderer needs ClearType on opaque windows so CJK strokes stay crisp
+            TextRenderer.DrawText(g, s, f, r, c, extra | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
+            g.TextRenderingHint = old;
         }
 
         [StructLayout(LayoutKind.Sequential)] struct GRect { public int Left, Top, Right, Bottom; }
@@ -254,8 +255,14 @@ namespace MacDock
         {
             if (!closeNow && (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None) && Visible && WindowState != FormWindowState.Minimized)
             {
+                if (closing) { closeNow = true; base.OnFormClosing(e); return; } // a second click on X always closes immediately
                 e.Cancel = true;
-                if (!closing) { closing = true; OnLeaving(); StartAnim(false); }
+                closing = true;
+                OnLeaving();
+                var guard = new System.Windows.Forms.Timer { Interval = 650 };
+                guard.Tick += (s, a) => { guard.Dispose(); if (!IsDisposed && !closeNow) { closeNow = true; Close(); } };
+                guard.Start();
+                StartAnim(false);
                 return;
             }
             base.OnFormClosing(e);

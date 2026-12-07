@@ -249,15 +249,15 @@ namespace MacDock
         public string Picked;
         public FontPicker(string current)
         {
-            Text = "Choose a font"; ClientSize = new Size(560, 520); StartPosition = FormStartPosition.CenterParent;
+            Text = AppLanguage.Text("Choose a font"); ClientSize = new Size(560, 520); StartPosition = FormStartPosition.CenterParent;
             MacLook.Sheet(this, true); MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
-            Font = Typography.Body(); BackColor = SetUi.Content; ForeColor = SetUi.Text;
+            Font = Typography.FontFor(Typography.Body(), AppLanguage.Text("Choose a font")); BackColor = SetUi.Content; ForeColor = SetUi.Text;
             var all = AppFont.InstalledFamilies();
             var search = new TextBox { Bounds = new Rectangle(14, 14, 532, 26), BackColor = SetUi.Card, ForeColor = SetUi.Text };
             var list = new ListBox { Bounds = new Rectangle(14, 50, 532, 310), BackColor = SetUi.Card, ForeColor = SetUi.Text, IntegralHeight = false };
             var sample = new FontSample(current) { Bounds = new Rectangle(14, 370, 532, 92) };
-            var ok = new Button { Text = "Use font", DialogResult = DialogResult.OK, Bounds = new Rectangle(436, 474, 110, 32), FlatStyle = FlatStyle.Flat };
-            var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Bounds = new Rectangle(316, 474, 110, 32), FlatStyle = FlatStyle.Flat };
+            var ok = new Button { Text = AppLanguage.Text("Use font"), DialogResult = DialogResult.OK, Bounds = new Rectangle(436, 474, 110, 32), FlatStyle = FlatStyle.Flat };
+            var cancel = new Button { Text = AppLanguage.Text("Cancel"), DialogResult = DialogResult.Cancel, Bounds = new Rectangle(316, 474, 110, 32), FlatStyle = FlatStyle.Flat };
             Action fill = () =>
             {
                 string q = search.Text.Trim();

@@ -261,7 +261,7 @@ namespace MacDock
             Say(g, Size_(sys.Free), Typography.Heading(), Ink, new Rectangle(ring.X, ring.Y + d / 2 - P(20), d, P(22)), TextFormatFlags.HorizontalCenter);
             Say(g, "free", Typography.Secondary(), soft, new Rectangle(ring.X, ring.Y + d / 2 + P(2), d, P(18)), TextFormatFlags.HorizontalCenter);
             int x = ring.Right + P(36), y = row.Y + P(18), right = row.Right - P(18);
-            Say(g, sys.Title + "  ·  " + Size_(sys.Used) + " of " + Size_(sys.Total) + " used", Typography.Body(), Ink, new Rectangle(x, y, right - x, P(22)));
+            Say(g, AppLanguage.Format("{0}  ·  {1} of {2} used", sys.Title, Size_(sys.Used), Size_(sys.Total)), Typography.Body(), Ink, new Rectangle(x, y, right - x, P(22)));
             y += P(28);
             foreach (var part in parts)
             {
@@ -289,15 +289,15 @@ namespace MacDock
         void CleanThese(List<PcJunk> picked)
         {
             if (Busy || picked.Count == 0) return;
-            string text = string.Join(", ", picked.Select(j => j.Name + " (" + Size_(j.Bytes) + ")").ToArray()) + ".";
-            if (picked.Any(j => j.ToBin)) text += " Downloads older than 30 days go to the Recycle Bin.";
-            if (picked.Any(j => !j.ToBin && !j.Bin)) text += " Caches and temporary files are deleted for good.";
-            if (picked.Any(j => j.Bin)) text += " The Recycle Bin is emptied: this can't be undone.";
-            if (picked.Any(j => j.Ai)) text += " AI app leftovers do not go to the Recycle Bin and can't be restored. Chats, sign-ins, memory and models are kept.";
-            if (picked.Any(j => j.YourCall)) text += " The Your call items are deleted for good too.";
-            if (!Sure("Clean " + Size_(picked.Sum(j => j.Bytes)) + "?", text, "Clean")) return;
+            string text = string.Join(", ", picked.Select(j => AppLanguage.Text(j.Name) + " (" + Size_(j.Bytes) + ")").ToArray()) + ".";
+            if (picked.Any(j => j.ToBin)) text += " " + AppLanguage.Text("Downloads older than 30 days go to the Recycle Bin.");
+            if (picked.Any(j => !j.ToBin && !j.Bin)) text += " " + AppLanguage.Text("Caches and temporary files are deleted for good.");
+            if (picked.Any(j => j.Bin)) text += " " + AppLanguage.Text("The Recycle Bin is emptied: this can't be undone.");
+            if (picked.Any(j => j.Ai)) text += " " + AppLanguage.Text("AI app leftovers do not go to the Recycle Bin and can't be restored. Chats, sign-ins, memory and models are kept.");
+            if (picked.Any(j => j.YourCall)) text += " " + AppLanguage.Text("The Your call items are deleted for good too.");
+            if (!Sure(AppLanguage.Format("Clean {0}?", Size_(picked.Sum(j => j.Bytes))), text, "Clean")) return;
             // emptying the bin goes first, so what this run moves there stays recoverable
-            Start("Cleaning…", total => "Freed " + Size_(total) + ". Files in use were left.", picked.OrderByDescending(j => j.Bin).Select(CleanStep), () => Work(null, () => junk = Measured(junk)));
+            Start("Cleaning…", total => AppLanguage.Format("Freed {0}. Files in use were left.", Size_(total)), picked.OrderByDescending(j => j.Bin).Select(CleanStep), () => Work(null, () => junk = Measured(junk)));
         }
 
         // ---------- Debloater ----------
@@ -307,7 +307,7 @@ namespace MacDock
         {
             if (apps == null) return;
             List<PcApp> picked = apps.Where(a => a.Picked).ToList();
-            l.Add(new Item { Title = picked.Count + " selected  ·  " + Size_(picked.Sum(a => a.Bytes)), Sub = "Your account only. All users would need an administrator", Button = "Remove", Run = () => RemoveApps(picked) });
+            l.Add(new Item { Title = AppLanguage.Format("{0} selected  ·  {1}", picked.Count, Size_(picked.Sum(a => a.Bytes))), Sub = "Your account only. All users would need an administrator", Button = "Remove", Run = () => RemoveApps(picked) });
             foreach (bool recommended in new[] { true, false })
             {
                 if (!apps.Any(a => a.Recommended == recommended)) continue;
@@ -328,8 +328,8 @@ namespace MacDock
         void RemoveApps(List<PcApp> picked)
         {
             if (Busy || picked.Count == 0) return;
-            string names = string.Join(", ", picked.Take(8).Select(a => a.Name).ToArray()) + (picked.Count > 8 ? " and " + (picked.Count - 8) + " more" : "");
-            if (!Sure("Remove " + picked.Count + (picked.Count == 1 ? " app?" : " apps?"), names + " (" + Size_(picked.Sum(a => a.Bytes)) + "). Their data on this PC is deleted. Reinstall from Microsoft Store.", "Remove")) return;
+            string names = string.Join(", ", picked.Take(8).Select(a => a.Name).ToArray()) + (picked.Count > 8 ? AppLanguage.Format(" and {0} more", picked.Count - 8) : "");
+            if (!Sure(AppLanguage.Format(picked.Count == 1 ? "Remove {0} app?" : "Remove {0} apps?", picked.Count), AppLanguage.Format("{0} ({1}). Their data on this PC is deleted. Reinstall from Microsoft Store.", names, Size_(picked.Sum(a => a.Bytes))), "Remove")) return;
             var steps = picked.Select(a => new Step
             {
                 Name = a.Name,

@@ -162,15 +162,14 @@ namespace MacDock
         {
             float s = c.Scale;
             DateTime now = DateTime.Now, first = new DateTime(now.Year, now.Month, 1);
-            CardHeader(c, r, "calendar", now.ToString("MMMM"), SysRed);
+            CardHeader(c, r, "calendar", AppLanguage.MonthFull(now), SysRed);
             CardText(c, now.Day.ToString(), bigFont, Color.White, r.Left + 18, r.Top + 28 * s, 90 * s, 34 * s);
-            CardText(c, now.ToString("dddd"), nameFont, Secondary, r.Left + 18, r.Top + 64 * s, 90 * s, 18 * s);
-            var fmt = CultureInfo.CurrentCulture.DateTimeFormat;
-            int start = (int)fmt.FirstDayOfWeek, lead = ((int)first.DayOfWeek - start + 7) % 7, days = DateTime.DaysInMonth(now.Year, now.Month);
+            CardText(c, AppLanguage.WeekdayFull(now.DayOfWeek), nameFont, Secondary, r.Left + 18, r.Top + 64 * s, 90 * s, 18 * s);
+            int start = (int)AppLanguage.FirstDayOfWeek, lead = ((int)first.DayOfWeek - start + 7) % 7, days = DateTime.DaysInMonth(now.Year, now.Month);
             int weeks = (lead + days + 6) / 7;
             float x0 = r.Left + 18 + 94 * s, cw = (r.Right - 18 - x0) / 7f, rh = 82f * s / (weeks + 1), y0 = r.Top + 5 * s;
             for (int i = 0; i < 7; i++)
-                CardText(c, fmt.GetShortestDayName((DayOfWeek)((start + i) % 7)).Substring(0, 1), tinyFont, Secondary, x0 + i * cw - 4, y0, cw + 8, rh, StringAlignment.Center);
+                CardText(c, AppLanguage.WeekdayInitial((DayOfWeek)((start + i) % 7)), tinyFont, Secondary, x0 + i * cw - 4, y0, cw + 8, rh, StringAlignment.Center);
             for (int day = 1; day <= days; day++)
             {
                 int at = lead + day - 1;
@@ -292,7 +291,7 @@ namespace MacDock
                 c.G.FillRectangle(g, shade);
             c.G.Restore(state);
             IslandSharp.Stack(c.G, "photo", box.Left + 16 * s, box.Bottom - 14 * s, 0.62f * s, c.Fade(Color.White));
-            CardText(c, DateTime.Now.ToString("dddd, d MMMM"), boldFont, Color.White, box.Left + 28 * s, box.Bottom - 24 * s, box.Width - 36 * s, 20 * s);
+            CardText(c, AppLanguage.FormatDateWdMd(DateTime.Now), boldFont, Color.White, box.Left + 28 * s, box.Bottom - 24 * s, box.Width - 36 * s, 20 * s);
         }
     }
 

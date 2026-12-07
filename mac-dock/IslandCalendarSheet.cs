@@ -142,7 +142,7 @@ namespace MacDock
             float left = p.Left + 18, width = p.Width - 36, y = p.Top + 2 * S.Ds;
 
             // header: month, year, then previous / Today / next
-            S.Say(g, month.ToString("MMMM yyyy"), S.TitleFont, white, new RectangleF(left, y, width - 146 * S.Ds, 28 * S.Ds));
+            S.Say(g, AppLanguage.FormatDateYm(month), S.TitleFont, white, new RectangleF(left, y, width - 146 * S.Ds, 28 * S.Ds));
             float bd = 28 * S.Ds, right = p.Right - 18;
             Chevron(g, new RectangleF(right - bd, y, bd, bd), 1, a, () => GoMonth(1));
             var today = new RectangleF(right - bd - 8 * S.Ds - 60 * S.Ds, y, 60 * S.Ds, bd);
@@ -161,7 +161,7 @@ namespace MacDock
             DateTime start = GridStart;
             int weeks = (int)Math.Ceiling(((month - start).Days + DateTime.DaysInMonth(month.Year, month.Month)) / 7.0);
             for (int i = 0; i < 7; i++)
-                S.Say(g, fmt.GetShortestDayName(start.AddDays(i).DayOfWeek).Substring(0, 1), S.Small, gray, new RectangleF(left + i * cw, y, cw, 16 * S.Ds), StringAlignment.Center);
+                S.Say(g, AppLanguage.WeekdayInitial(start.AddDays(i).DayOfWeek), S.Small, gray, new RectangleF(left + i * cw, y, cw, 16 * S.Ds), StringAlignment.Center);
             y += 18 * S.Ds;
             for (int i = 0; i < weeks * 7; i++)
             {
@@ -207,7 +207,7 @@ namespace MacDock
                 string holiday = Holidays.NameOn(day);
                 List<CalEvent> list = EventsOn(day);
                 if (holiday == null && list.Count == 0 && !dayOnly) continue;
-                string head = (day == DateTime.Today ? "TODAY  ·  " : day == DateTime.Today.AddDays(1) ? "TOMORROW  ·  " : "") + day.ToString("dddd, d MMMM").ToUpper();
+                string head = (day == DateTime.Today ? AppLanguage.Text("TODAY") + "  ·  " : day == DateTime.Today.AddDays(1) ? AppLanguage.Text("TOMORROW") + "  ·  " : "") + AppLanguage.FormatDateWdMd(day).ToUpper();
                 S.Say(g, head, S.Small, day == DateTime.Today ? red : gray, new RectangleF(area.Left + 6, y, area.Width - 12, 20 * S.Ds));
                 y += 22 * S.Ds;
                 if (holiday != null) { AgendaRow(g, area, y, red, holiday, "Holiday  ·  All day", white, gray, a, null, null); y += 40 * S.Ds; shown++; }

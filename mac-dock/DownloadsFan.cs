@@ -733,7 +733,7 @@ namespace MacDock
                     }
                     if (moreHot)
                     {
-                        int mw = TextRenderer.MeasureText("Open in Explorer", font, new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + 28;
+                        int mw = SetText.MeasureText("Open in Explorer", font, new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + 28;
                         double ma = style == "list" ? 0 : Math.Min(18.0, 1.0 + 1.9 * items.Count);
                         int rise = (int)(mw * Math.Sin(ma * Math.PI / 180)); // how far the tilt lifts the pill's left end
                         var lr = new Rectangle(Math.Max(4, moreRect.Left - 14 - mw), Math.Max(rise + 2, moreRect.Top + (moreRect.Height - LabelH) / 2 - 10), mw, LabelH); // left of the button, nudged up clear of the top file label

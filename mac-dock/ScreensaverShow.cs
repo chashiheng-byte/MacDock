@@ -315,11 +315,42 @@ namespace MacDock
             return Color.FromArgb(a, (byte)((r + m) * 255), (byte)((g + m) * 255), (byte)((b + m) * 255));
         }
 
+        static GlyphTypeface cjkRegular, cjkBold;
+        static bool cjkLoaded;
+        static GlyphTypeface CjkFace(string face)
+        {
+            if (!cjkLoaded)
+            {
+                cjkLoaded = true;
+                string windows = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
+                Func<string[], GlyphTypeface> open = names =>
+                {
+                    foreach (string n in names)
+                    {
+                        string p = System.IO.Path.Combine(windows, n);
+                        if (!File.Exists(p)) continue;
+                        try
+                        {
+                            string uri = "file:///" + p.Replace('\\', '/') + (n.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase) ? "#0" : "");
+                            return new GlyphTypeface(new Uri(uri));
+                        }
+                        catch { }
+                    }
+                    return null;
+                };
+                cjkRegular = open(new[] { "msyh.ttc", "simhei.ttf", "simsun.ttc" });
+                cjkBold = open(new[] { "msyhbd.ttc", "msyh.ttc", "simhei.ttf", "simsun.ttc" }) ?? cjkRegular;
+            }
+            bool bold = face != null && (face.IndexOf("Bold", StringComparison.OrdinalIgnoreCase) >= 0 || face.IndexOf("Semi", StringComparison.OrdinalIgnoreCase) >= 0 || face.IndexOf("ARLRDBD", StringComparison.OrdinalIgnoreCase) >= 0 || face.IndexOf("seguibl", StringComparison.OrdinalIgnoreCase) >= 0);
+            return bold ? cjkBold : cjkRegular;
+        }
+
         // Text as vector outlines from a font file: no font is looked up by name (this PC has thousands).
         static readonly Dictionary<string, GlyphTypeface> faces = new Dictionary<string, GlyphTypeface>();
         internal static Geometry Glyphs(string text, string face, double size, out double width) { return TextShape(text, face, size, out width); }
         protected static Geometry TextShape(string text, string face, double size, out double width)
         {
+            text = AppLanguage.Text(text ?? "");
             GlyphTypeface f;
             if (!faces.TryGetValue(face, out f))
             {
@@ -329,16 +360,23 @@ namespace MacDock
                 if (!File.Exists(file)) file = System.IO.Path.Combine(windows, "segoeui.ttf");
                 faces[face] = f = new GlyphTypeface(new Uri(file));
             }
+            GlyphTypeface fb = null;
             var all = new GeometryGroup { FillRule = FillRule.Nonzero };
             double x = 0;
             foreach (char ch in text)
             {
+                GlyphTypeface use = f;
                 ushort i;
-                if (!f.CharacterToGlyphMap.TryGetValue(ch, out i)) continue;
-                Geometry g = f.GetGlyphOutline(i, size, size).Clone();
+                if (!f.CharacterToGlyphMap.TryGetValue(ch, out i))
+                {
+                    if (fb == null) fb = CjkFace(face);
+                    if (fb == null || !fb.CharacterToGlyphMap.TryGetValue(ch, out i)) continue;
+                    use = fb;
+                }
+                Geometry g = use.GetGlyphOutline(i, size, size).Clone();
                 g.Transform = new TranslateTransform(x, 0);
                 all.Children.Add(g);
-                x += f.AdvanceWidths[i] * size;
+                x += use.AdvanceWidths[i] * size;
             }
             width = x;
             all.Freeze();
@@ -474,7 +512,7 @@ namespace MacDock
             back.Frame(t, w, h);
             DateTime now = DateTime.Now;
             bool h24 = CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");
-            string a = now.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), b = now.ToString("dddd, d MMMM", CultureInfo.InvariantCulture);
+            string a = now.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), b = AppLanguage.FormatDateWdMd(now);
             string key = a + b + w + "x" + h;
             if (key == shown) return;
             shown = key;

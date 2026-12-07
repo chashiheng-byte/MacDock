@@ -42,7 +42,10 @@ namespace MacDock
                 bmp.UnlockBits(data);
                 GraphicsState state = g.Save();
                 g.ResetTransform();
-                g.DrawImageUnscaled(bmp, (int)Math.Round(sx) - side / 2, (int)Math.Round(sy) - side / 2);
+                // Always blit 1:1 in device pixels: IslandForm's surface is pinned to 96 * DesignDs (120 DPI),
+                // whereas bmp defaults to 96 DPI — DrawImageUnscaled would upscale bmp by 1.25x and shift every glyph down-right.
+                var dest = new Rectangle((int)Math.Round(sx) - side / 2, (int)Math.Round(sy) - side / 2, side, side);
+                g.DrawImage(bmp, dest, 0, 0, side, side, GraphicsUnit.Pixel);
                 g.Restore(state);
             }
         }

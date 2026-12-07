@@ -571,7 +571,7 @@ namespace MacDock
                         charge.Add(Ring(1288, 540, 270, 48, 1, Faint));
                         ring = Add(Line(Green, 48)); charge.Add(ring);
                         charge.Add(Bolt(1288, 540, 250, Green));
-                        charge.Add(T(White, has ? p + "% Charged" : "Charging", 90, 1288, 1010, 0.5));
+                        charge.Add(T(White, has ? AppLanguage.Format("{0}% Charged", p) : "Charging", 90, 1288, 1010, 0.5));
                     }
                 }
                 if (ring != null)

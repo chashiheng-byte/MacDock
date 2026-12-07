@@ -382,7 +382,7 @@ namespace MacDock
         {
             DateTime now = DateTime.Now;
             Face(g, r.Width / 2, 262, 190, true);
-            T(g, now.ToString("dddd, d MMMM yyyy"), 17, true, Ink, 20, 474, r.Width - 40, 24, StringAlignment.Center);
+            T(g, AppLanguage.FormatDateWdMdY(now), 17, true, Ink, 20, 474, r.Width - 40, 24, StringAlignment.Center);
             T(g, TimeZoneInfo.Local.StandardName, 13, false, Dim, 20, 502, r.Width - 40, 20, StringAlignment.Center);
         }
 
@@ -390,11 +390,11 @@ namespace MacDock
         {
             DateTime now = DateTime.Now;
             bool h24 = WeatherFeed.Hours24;
-            T(g, now.ToString("dddd, d MMMM"), 22, true, Orange, 20, 110, r.Width - 40, 30, StringAlignment.Center);
+            T(g, AppLanguage.FormatDateWdMd(now), 22, true, Orange, 20, 110, r.Width - 40, 30, StringAlignment.Center);
             T(g, now.ToString(h24 ? "HH:mm:ss" : "h:mm:ss", Inv), 96, true, Ink, 0, 160, r.Width, 120, StringAlignment.Center);
-            T(g, h24 ? "" : now.ToString("tt", Inv), 22, true, Dim, 20, 285, r.Width - 40, 28, StringAlignment.Center);
+            T(g, h24 ? "" : now.ToString("tt", AppLanguage.DisplayCulture), 22, true, Dim, 20, 285, r.Width - 40, 28, StringAlignment.Center);
             int week = CultureInfo.CurrentCulture.Calendar.GetWeekOfYear(now, CalendarWeekRule.FirstFourDayWeek, DayOfWeek.Monday);
-            Row(g, 356, "Week", week.ToString()); Row(g, 408, "Day of the year", now.DayOfYear + " of " + (DateTime.IsLeapYear(now.Year) ? 366 : 365)); Row(g, 460, "Time zone", TimeZoneInfo.Local.StandardName);
+            Row(g, 356, "Week", week.ToString()); Row(g, 408, "Day of the year", AppLanguage.Format("{0} of {1}", now.DayOfYear, DateTime.IsLeapYear(now.Year) ? 366 : 365)); Row(g, 460, "Time zone", TimeZoneInfo.Local.StandardName);
         }
 
         static void Row(Graphics g, float y, string name, string value)
@@ -407,14 +407,14 @@ namespace MacDock
         static void CalendarView(Graphics g, List<KeyValuePair<RectangleF, Action>> hits)
         {
             DateTime today = DateTime.Today, month = new DateTime(today.Year, today.Month, 1).AddMonths(MonthShift);
-            T(g, month.ToString("MMMM yyyy"), 18, true, Red, 28, 60, 260, 30);
+            T(g, AppLanguage.FormatDateYm(month), 18, true, Red, 28, 60, 260, 30);
             Pill(g, hits, new RectangleF(318, 60, 44, 30), "<", false, () => MonthShift--);
             Pill(g, hits, new RectangleF(368, 60, 70, 30), "Today", false, () => MonthShift = 0);
             Pill(g, hits, new RectangleF(444, 60, 44, 30), ">", false, () => MonthShift++);
-            DayOfWeek start = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+            DayOfWeek start = AppLanguage.FirstDayOfWeek;
             int lead = ((int)month.DayOfWeek - (int)start + 7) % 7, days = DateTime.DaysInMonth(month.Year, month.Month);
             float cw = 464f / 7;
-            for (int k = 0; k < 7; k++) T(g, CultureInfo.CurrentCulture.DateTimeFormat.AbbreviatedDayNames[((int)start + k) % 7], 12, true, Dim, 28 + k * cw, 102, cw, 20, StringAlignment.Center);
+            for (int k = 0; k < 7; k++) T(g, AppLanguage.WeekdayShort((DayOfWeek)(((int)start + k) % 7)), 12, true, Dim, 28 + k * cw, 102, cw, 20, StringAlignment.Center);
             for (int d = 1; d <= days; d++)
             {
                 int k = lead + d - 1;
@@ -440,7 +440,7 @@ namespace MacDock
 
         static void AgendaView(Graphics g, List<KeyValuePair<RectangleF, Action>> hits)
         {
-            T(g, DateTime.Today.ToString("dddd d MMMM").ToUpper(), 13, true, Red, 28, 58, 460, 20);
+            T(g, AppLanguage.FormatDateWdMd(DateTime.Today).ToUpper(), 13, true, Red, 28, 58, 460, 20);
             List<CalEvent> l = Coming();
             if (l.Count == 0) { T(g, "No coming events in the next two weeks", 15, false, Dim, 28, 260, 464, 24, StringAlignment.Center); return; }
             float y = 92;
@@ -472,7 +472,7 @@ namespace MacDock
             for (int n = 0; n < days; n++)
             {
                 float y = 246 + n * 33;
-                T(g, n == 0 ? "Today" : WeatherFeed.At(d.DTime[n]).ToString("dddd"), 15, true, white, 28, y, 130, 32);
+                T(g, n == 0 ? "Today" : AppLanguage.WeekdayFull(WeatherFeed.At(d.DTime[n]).DayOfWeek), 15, true, white, 28, y, 130, 32);
                 WxArt.Icon(g, d.DCode[n], true, 190, y + 16, 1, 255);
                 T(g, Deg(d.DMin[n]), 15, false, soft, 226, y, 56, 32, StringAlignment.Far);
                 Fill(g, Color.FromArgb(70, 255, 255, 255), new RectangleF(296, y + 13, 130, 6), 3);

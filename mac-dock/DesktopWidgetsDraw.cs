@@ -209,8 +209,8 @@ namespace MacDock
             if (size == 1)
             {
                 Face(g, 82, 82, 68, true);
-                T(g, now.ToString("dddd"), 15, true, Orange, 172, 46, 156, 20);
-                T(g, now.ToString("d MMMM"), 24, true, Ink, 172, 68, 160, 30);
+                T(g, AppLanguage.WeekdayFull(now.DayOfWeek), 15, true, Orange, 172, 46, 156, 20);
+                T(g, AppLanguage.FormatDateMd(now), 24, true, Ink, 172, 68, 160, 30);
                 T(g, TimeZoneInfo.Local.IsDaylightSavingTime(now) ? "Local, summer time" : "Local time", 12, false, Dim, 172, 100, 156, 18);
             }
             else Face(g, r.Width / 2, r.Height / 2, r.Width / 2 - 14, true);
@@ -220,9 +220,9 @@ namespace MacDock
         {
             DateTime now = DateTime.Now;
             bool h24 = WeatherFeed.Hours24;
-            string time = now.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), half = h24 ? "" : now.ToString("tt", CultureInfo.InvariantCulture);
+            string time = now.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture), half = h24 ? "" : now.ToString("tt", AppLanguage.DisplayCulture);
             float mid = r.Height / 2, px = size == 0 ? 46 : size == 1 ? 78 : 96;
-            T(g, now.ToString(size == 0 ? "ddd d MMM" : "dddd, d MMMM"), size == 0 ? 13 : 16, true, Orange, 8, mid - px * 0.62f - 22, r.Width - 16, 22, StringAlignment.Center);
+            T(g, size == 0 ? AppLanguage.FormatDateShortWdMd(now) : AppLanguage.FormatDateWdMd(now), size == 0 ? 13 : 16, true, Orange, 8, mid - px * 0.62f - 22, r.Width - 16, 22, StringAlignment.Center);
             T(g, time, px, true, Ink, 0, mid - px * 0.62f + 2, r.Width, px * 1.2f, StringAlignment.Center);
             T(g, half, size == 0 ? 13 : 16, true, Dim, 8, mid + px * 0.6f + 4, r.Width - 16, 20, StringAlignment.Center);
         }
@@ -232,12 +232,12 @@ namespace MacDock
         static void Grid(Graphics g, float x, float y, float w, float h)
         {
             DateTime today = DateTime.Today, first = new DateTime(today.Year, today.Month, 1);
-            DayOfWeek start = CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+            DayOfWeek start = AppLanguage.FirstDayOfWeek;
             int lead = ((int)first.DayOfWeek - (int)start + 7) % 7, days = DateTime.DaysInMonth(today.Year, today.Month);
             int rows = (lead + days + 6) / 7;
             float cw = w / 7, rh = h / (rows + 1), px = Math.Min(14, Math.Min(rh * 0.68f, cw * 0.5f));
             for (int i = 0; i < 7; i++)
-                T(g, CultureInfo.CurrentCulture.DateTimeFormat.ShortestDayNames[((int)start + i) % 7].Substring(0, 1), px * 0.92f, true, Dim, x + i * cw - 3, y, cw + 6, rh, StringAlignment.Center);
+                T(g, AppLanguage.WeekdayInitial((DayOfWeek)(((int)start + i) % 7)), px * 0.92f, true, Dim, x + i * cw - 3, y, cw + 6, rh, StringAlignment.Center);
             for (int d = 1; d <= days; d++)
             {
                 int k = lead + d - 1;
@@ -253,14 +253,14 @@ namespace MacDock
             DateTime today = DateTime.Today;
             if (size == 1)
             {
-                T(g, today.ToString("dddd").ToUpper(), 13, true, Red, 18, 26, 130, 18);
+                T(g, AppLanguage.WeekdayFull(today.DayOfWeek).ToUpper(), 13, true, Red, 18, 26, 130, 18);
                 T(g, today.Day.ToString(), 58, false, Ink, 14, 46, 130, 70);
-                T(g, today.ToString("MMMM yyyy"), 13, false, Dim, 18, 120, 130, 18);
+                T(g, AppLanguage.FormatDateYm(today), 13, false, Dim, 18, 120, 130, 18);
                 Grid(g, 164, 14, 166, 136);
                 return;
             }
             float pad = size == 0 ? 12 : 20;
-            T(g, today.ToString(size == 0 ? "MMMM" : "MMMM yyyy").ToUpper(), size == 0 ? 12 : 18, true, Red, pad + 2, pad - 2, r.Width - pad * 2, size == 0 ? 18 : 26);
+            T(g, (size == 0 ? AppLanguage.MonthFull(today) : AppLanguage.FormatDateYm(today)).ToUpper(), size == 0 ? 12 : 18, true, Red, pad + 2, pad - 2, r.Width - pad * 2, size == 0 ? 18 : 26);
             float top = pad + (size == 0 ? 20 : 40);
             Grid(g, pad, top, r.Width - pad * 2, r.Height - top - pad + 4);
         }
@@ -278,14 +278,14 @@ namespace MacDock
 
         static string Day(DateTime d)
         {
-            return d.Date <= DateTime.Today ? "Today" : d.Date == DateTime.Today.AddDays(1) ? "Tomorrow" : d.ToString("ddd d MMM");
+            return d.Date <= DateTime.Today ? AppLanguage.Text("Today") : d.Date == DateTime.Today.AddDays(1) ? AppLanguage.Text("Tomorrow") : AppLanguage.FormatDateShortWdMd(d);
         }
 
         static void Agenda(Graphics g, RectangleF r, int size)
         {
             DateTime today = DateTime.Today;
             List<CalEvent> l = Coming();
-            Header(g, today.ToString(size == 0 ? "ddd d" : "dddd d MMMM").ToUpper(), Red, r.Width);
+            Header(g, (size == 0 ? (AppLanguage.IsChinese ? AppLanguage.WeekdayShort(today.DayOfWeek) + " " + today.Day + "日" : today.ToString("ddd d")) : AppLanguage.FormatDateWdMd(today)).ToUpper(), Red, r.Width);
             if (l.Count == 0) { Empty(g, r, "No coming events"); return; }
             float y = 36;
             int fit = (int)((r.Height - y - 6) / 38), most = Math.Min(fit, l.Count);
@@ -347,7 +347,7 @@ namespace MacDock
             for (int i = 0; i < days; i++)
             {
                 float y = 172 + i * 32;
-                T(g, i == 0 ? "Today" : WeatherFeed.At(d.DTime[i]).ToString("ddd"), 13, true, white, 18, y, 70, 30);
+                T(g, i == 0 ? "Today" : AppLanguage.WeekdayShort(WeatherFeed.At(d.DTime[i]).DayOfWeek), 13, true, white, 18, y, 70, 30);
                 WxArt.Icon(g, d.DCode[i], true, 116, y + 15, 0.85f, 255);
                 T(g, Deg(d.DMin[i]), 13, false, soft, 170, y, 52, 30, StringAlignment.Far);
                 Fill(g, Color.FromArgb(70, 255, 255, 255), new RectangleF(232, y + 13, 48, 4), 2);

@@ -317,11 +317,11 @@ namespace MacDock
         public override List<WidgetRow> Rows()
         {
             var l = new List<WidgetRow> { WidgetRow.Title("Quote of the day") };
-            foreach (string s in Wrap(Quotes[Index % Quotes.Length], 34)) l.Add(WidgetRow.Line(s, ""));
+            foreach (string s in Wrap(AppLanguage.Text(Quotes[Index % Quotes.Length]), AppLanguage.IsChinese ? 16 : 34)) l.Add(WidgetRow.Line(s, ""));
             string[] w = Words[Index % Words.Length].Split('|');
             l.Add(WidgetRow.Gap());
-            l.Add(WidgetRow.Title("Word: " + w[0]));
-            foreach (string s in Wrap(w[1], 34)) l.Add(WidgetRow.Line(s, ""));
+            l.Add(WidgetRow.Title(AppLanguage.Format("Word: {0}", w[0])));
+            foreach (string s in Wrap(AppLanguage.Text(w[1]), AppLanguage.IsChinese ? 16 : 34)) l.Add(WidgetRow.Line(s, ""));
             l.Add(WidgetRow.Buttons(B("Next", () => step++)));
             return l;
         }

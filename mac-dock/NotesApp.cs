@@ -97,7 +97,7 @@ namespace MacDock
 
         NotesApp() : base(Target)
         {
-            Text = "Notes";
+            Text = AppLanguage.Text("Notes");
             AutoScaleMode = AutoScaleMode.None;
             MinimumSize = new Size(P(852), P(460));
             Size = new Size(P(964), P(620));
@@ -512,7 +512,11 @@ namespace MacDock
             // the page
             if (editor == null && selected != null && selected.StartsWith("t:"))
             {
-                TextRenderer.DrawText(g, Typography.Safe(DataOf(selected) ?? ""), Typography.Body(), Rectangle.Inflate(PageArea, -P(30), -P(30)), soft, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                string bodyText = Typography.Safe(DataOf(selected) ?? "");
+                var oldHint = g.TextRenderingHint;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                TextRenderer.DrawText(g, bodyText, Typography.FontFor(Typography.Body(), bodyText), Rectangle.Inflate(PageArea, -P(30), -P(30)), soft, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+                g.TextRenderingHint = oldHint;
                 return;
             }
             if (editor == null) { Say(g, "Select a note, or press Ctrl+N.", Typography.Body(), soft, PageArea, TextFormatFlags.HorizontalCenter); return; }
@@ -531,9 +535,12 @@ namespace MacDock
         static new void Say(Graphics g, string s, Font f, Color c, Rectangle r, TextFormatFlags extra = TextFormatFlags.Default)
         {
             if (string.IsNullOrEmpty(s)) return;
+            s = AppLanguage.Text(s);
             s = Typography.Safe(s);
+            var old = g.TextRenderingHint;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit; // GDI takes its smoothing from this
             TextRenderer.DrawText(g, s, Typography.FontFor(f, s), r, c, extra | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping);
+            g.TextRenderingHint = old;
         }
 
         void Toolbar(Graphics g, Color soft, Color line)

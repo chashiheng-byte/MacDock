@@ -482,6 +482,17 @@ namespace MacDock
 
         // Takes the picture off the screen and lets the copy go.
         [MethodImpl(MethodImplOptions.NoInlining)]
+        public void ReleasePicture()
+        {
+            kept = null;
+            if (picture != null)
+            {
+                try { ((IDisposable)picture).Dispose(); } catch { }
+                picture = null;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void Hide()
         {
             if (compositor == null) return;

@@ -306,8 +306,8 @@ namespace MacDock
             DrawDropActions(g, pill, pill.Top + y + ShelfHeight() - DropActionsHeight() - 4, white, alpha);
             if (shelf.Count == 0) return;
             float fy = pill.Top + y + 8 + gridH, bh = 24 * Ds;
-            string count = shelf.Count == 1 ? "1 file" : shelf.Count + " files";
-            if (rows > ShelfRows) count += "  ·  scroll";
+            string count = shelf.Count == 1 ? AppLanguage.Text("1 file") : AppLanguage.Format("{0} files", shelf.Count);
+            if (rows > ShelfRows) count += AppLanguage.Text("  ·  scroll");
             g.DrawStringAA(count, nameFont, gray, new RectangleF(pill.Left + 22, fy, 150 * Ds, bh), new StringFormat(center) { Alignment = StringAlignment.Near });
             float right = pill.Right - 14;
             var clear = new RectangleF(right - 76 * Ds, fy, 76 * Ds, bh);

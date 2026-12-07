@@ -112,7 +112,15 @@ namespace MacDock
             FontFamily ff;
             bool bold = (style & FontStyle.Bold) != 0, italic = (style & FontStyle.Italic) != 0; // real faces: emboldened or slanted Regular looks jagged
             if (!(italic && privateMap.TryGetValue(family + (bold ? "|BoldItalic" : "|Italic"), out ff)) && !(bold && privateMap.TryGetValue(family + "|Bold", out ff)) && !privateMap.TryGetValue(family + "|Regular", out ff)) ff = SystemFamily(family);
-            if ((!string.IsNullOrEmpty(text) && !Covers(ff.Name, text)) || !ff.IsStyleAvailable(style)) ff = SystemFamily("Segoe UI");
+            if (!string.IsNullOrEmpty(text) && !Covers(ff.Name, text))
+            {
+                foreach (string face in TextFallbackFaces)
+                {
+                    if (!Covers(face, text)) continue;
+                    try { FontFamily fb = SystemFamily(face); if (fb != null) { ff = fb; break; } } catch { }
+                }
+            }
+            if (!ff.IsStyleAvailable(style)) ff = SystemFamily("Segoe UI");
             return new Font(ff, px, style, GraphicsUnit.Pixel);
         }
 
@@ -143,10 +151,15 @@ namespace MacDock
         }
 
         // System fonts that MacDock draws symbols/emoji with, loaded straight from their files (no by-name lookup).
-        static readonly Dictionary<string, string> SystemFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        static readonly Dictionary<string, string[]> SystemFiles = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
-            { "Segoe UI Emoji", "seguiemj.ttf" }, { "Segoe UI Symbol", "seguisym.ttf" }, { "Segoe MDL2 Assets", "segmdl2.ttf" },
-            { "Segoe Fluent Icons", "SegoeIcons.ttf" }, { "Segoe UI", "segoeui.ttf" },
+            { "Segoe UI Emoji", new[] { "seguiemj.ttf" } },
+            { "Segoe UI Symbol", new[] { "seguisym.ttf" } },
+            { "Segoe MDL2 Assets", new[] { "segmdl2.ttf" } },
+            { "Segoe Fluent Icons", new[] { "SegoeIcons.ttf" } },
+            { "Segoe UI", new[] { "segoeui.ttf", "segoeuib.ttf" } },
+            { "Microsoft YaHei UI", new[] { "msyh.ttc", "msyhbd.ttc" } },
+            { "Microsoft YaHei", new[] { "msyh.ttc", "msyhbd.ttc" } },
         };
         static readonly Dictionary<string, FontFamily> sysFamilies = new Dictionary<string, FontFamily>(StringComparer.OrdinalIgnoreCase);
         public static FontFamily SystemFamily(string name)
@@ -155,13 +168,24 @@ namespace MacDock
             {
                 FontFamily ff;
                 if (sysFamilies.TryGetValue(name, out ff)) return ff;
-                string file;
-                if (SystemFiles.TryGetValue(name, out file))
+                string[] files;
+                if (SystemFiles.TryGetValue(name, out files))
                 {
                     try
                     {
-                        string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), file);
-                        if (File.Exists(path)) { var pc = new PrivateFontCollection(); pc.AddFontFile(path); privateList.Add(pc); ff = pc.Families[0]; }
+                        string fontsDir = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+                        var pc = new PrivateFontCollection();
+                        bool any = false;
+                        foreach (string file in files)
+                        {
+                            string path = Path.Combine(fontsDir, file);
+                            if (File.Exists(path)) { pc.AddFontFile(path); any = true; }
+                        }
+                        if (any)
+                        {
+                            privateList.Add(pc);
+                            ff = pc.Families.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase)) ?? pc.Families[0];
+                        }
                     }
                     catch { ff = null; }
                 }
@@ -250,21 +274,43 @@ namespace MacDock
         static readonly Dictionary<string, Font> textFallbacks = new Dictionary<string, Font>(StringComparer.OrdinalIgnoreCase);
         static readonly string[] TextFallbackFaces = { "Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "Segoe UI" };
         // Keep the chosen Latin face, but fall back to a Chinese-capable Windows font for missing CJK glyphs.
+        static FontStyle FallbackStyle(Font f)
+        {
+            FontStyle style = f.Style;
+            string fn = f.FontFamily.Name;
+            if ((style & FontStyle.Bold) == 0 &&
+                (fn.IndexOf("SemiBold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 fn.IndexOf("Bold", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 fn.IndexOf("Heavy", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 fn.IndexOf("Black", StringComparison.OrdinalIgnoreCase) >= 0))
+            {
+                style |= FontStyle.Bold;
+            }
+            return style;
+        }
+
         public static Font FontFor(Font f, string s)
         {
             if (f == null || string.IsNullOrEmpty(s)) return f;
             s = EmojiFont.Without(s); // emoji drawn as pictures don't need a font that has them
             if (Covers(f.FontFamily.Name, s)) return f;
+            FontStyle style = FallbackStyle(f);
             foreach (string face in TextFallbackFaces)
             {
                 if (string.Equals(face, f.FontFamily.Name, StringComparison.OrdinalIgnoreCase) || !Covers(face, s)) continue;
-                string key = f.FontFamily.Name + "|" + face + "|" + f.SizeInPoints + "|" + (int)f.Style;
+                string key = f.FontFamily.Name + "|" + face + "|" + f.Size + "|" + (int)f.Unit + "|" + (int)style;
                 lock (textFallbacks)
                 {
                     Font twin;
                     if (!textFallbacks.TryGetValue(key, out twin))
                     {
-                        try { twin = new Font(SystemFamily(face), f.Size, f.Style, f.Unit); textFallbacks[key] = twin; }
+                        try
+                        {
+                            FontFamily ff = SystemFamily(face);
+                            FontStyle use = ff.IsStyleAvailable(style) ? style : FontStyle.Regular;
+                            twin = new Font(ff, f.Size, use, f.Unit);
+                            textFallbacks[key] = twin;
+                        }
                         catch { continue; }
                     }
                     return twin;
@@ -373,6 +419,12 @@ namespace MacDock
         public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, PointF p, StringFormat sf) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, p, sf)) g.DrawString(s, f, b, p, sf); }
         public static void DrawStringAA(this Graphics g, string s, Font f, Brush b, RectangleF r, StringFormat sf) { s = Local(s); f = FontFor(f, s); Smooth(g, f); if (!EmojiFont.Draw(g, s, f, b, r, sf)) g.DrawString(s, f, b, r, sf); }
 
+        public static SizeF MeasureStringAA(this Graphics g, string s, Font f) { s = Local(s); f = FontFor(f, s); return g.MeasureString(s, f); }
+        public static SizeF MeasureStringAA(this Graphics g, string s, Font f, int width) { s = Local(s); f = FontFor(f, s); return g.MeasureString(s, f, width); }
+        public static SizeF MeasureStringAA(this Graphics g, string s, Font f, SizeF area, StringFormat sf) { s = Local(s); f = FontFor(f, s); return g.MeasureString(s, f, area, sf); }
+        public static SizeF MeasureStringAA(this Graphics g, string s, Font f, int width, StringFormat sf) { s = Local(s); f = FontFor(f, s); return g.MeasureString(s, f, width, sf); }
+        public static SizeF MeasureStringAA(this Graphics g, string s, Font f, PointF origin, StringFormat sf) { s = Local(s); f = FontFor(f, s); return g.MeasureString(s, f, origin, sf); }
+
         // Tight format: no extra padding, trimmed with an ellipsis, vertically centered.
         public static StringFormat Format(StringAlignment horizontal = StringAlignment.Near)
         {
@@ -431,7 +483,9 @@ namespace MacDock
             float width;
             if (!perFont.TryGetValue(c, out width))
             {
-                width = g.MeasureString(c.ToString(), font, 200, StringFormat.GenericTypographic).Width;
+                string ch = c.ToString();
+                Font drawFont = FontFor(font, ch);
+                width = g.MeasureString(ch, drawFont, 200, StringFormat.GenericTypographic).Width;
                 perFont[c] = width;
             }
             return width;

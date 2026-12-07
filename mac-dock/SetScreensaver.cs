@@ -231,7 +231,7 @@ namespace MacDock
                     if (c.First) using (var b = new System.Drawing.SolidBrush(SetUi.Accent)) g.FillPath(b, path);
                     else using (var p = new System.Drawing.Pen(SetUi.CardLine, 1f)) g.DrawPath(p, path);
                 }
-                SetText.DrawText(g, c.First ? "First" : "Start", Typography.Caption(), pill, c.First ? System.Drawing.Color.White : SetUi.Dim, centred);
+                SetText.DrawText(g, c.First ? "First" : "Set as first", Typography.Caption(), pill, c.First ? System.Drawing.Color.White : SetUi.Dim, centred);
             }
         }
     }

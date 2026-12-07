@@ -139,24 +139,29 @@ namespace MacDock
 
         // Mockup style 1, one canvas unit per mockup pixel: the compose button, then a glass capsule of icons where the
         // highlight slides to the chosen tab and that tab opens its label.
-        const float PillH = 48, PillTab = 38, PillIcon = 43, PillGap = 2, PillPad = 5, NoteSize = 46, NoteGap = 10;
+        const float PillH = 44, PillTab = 36, PillIcon = 44, PillGap = 2, PillPad = 4, NoteSize = 44, NoteGap = 10;
 
         void DrawTabPill(Graphics g, RectangleF pill, float y, double pos, int alpha, bool clickable)
         {
             if (!IslandTabCfg.BarOn) return;
             List<string> tabs = BarTabs();
             int n = tabs.Count;
+            if (n == 0) return;
             bool note = IslandNotes.On && SetCfg.GetBool("island-note-pill", true), labels = IslandTabCfg.Labels;
-            var label = new float[n]; float widest = 0;
+            var label = new float[n];
             for (int i = 0; i < n && labels; i++)
-            {
-                label[i] = (float)Math.Ceiling(g.MeasureString(IslandTabCfg.Name(tabs[i]), tabFont, PointF.Empty, StringFormat.GenericTypographic).Width) + 1;
-                widest = Math.Max(widest, label[i]);
-            }
-            float noteRoom = note ? NoteSize + NoteGap : 0, edges = 2 * PillPad + (n - 1) * PillGap, open = labels ? 8 : 0;
-            // Many tabs: they narrow (the same width whichever is selected, so nothing resizes on the way).
-            float icon = Math.Min(PillIcon, (pill.Width - 2 * IslandTheme.CardInset - noteRoom - edges - open - widest) / n);
-            float glyph = Math.Min(19f / 24f, icon / 28f), trackTop = pill.Top + y - 2, ty = trackTop + PillPad, h = PillTab;
+                label[i] = (float)Math.Ceiling(g.MeasureStringAA(IslandTabCfg.Name(tabs[i]), tabFont, PointF.Empty, StringFormat.GenericTypographic).Width) + 2;
+
+            // Full-width grid alignment: matches the exact left/right inset of the glance bar, toggles, media and stack cards.
+            float rowLeft = pill.Left + IslandTheme.CardInset;
+            float rowRight = pill.Right - IslandTheme.CardInset;
+            float noteRoom = note ? NoteSize + NoteGap : 0;
+            float track = rowLeft + noteRoom;
+            float total = Math.Max(80f, rowRight - track);
+            float edges = 2 * PillPad + (n - 1) * PillGap;
+            float usable = Math.Max(40f, total - edges);
+            float open = labels ? 14f : 0f;
+            float trackTop = pill.Top + y, ty = trackTop + PillPad, h = PillTab;
 
             // A tap several tabs away slides straight there; otherwise between the neighbours around "pos".
             int a = Math.Max(0, Math.Min(n - 1, (int)Math.Floor(pos))), b = Math.Min(n - 1, a + 1), to = GestureTab();
@@ -164,46 +169,68 @@ namespace MacDock
             float f = a == b ? 0 : (float)Math.Max(0, Math.Min(1, (pos - a) / (b - a)));
             var k = new float[n];
             k[a] = 1 - f; if (b != a) k[b] = f;
-            var w = new float[n]; float total = edges;
-            for (int i = 0; i < n; i++) { w[i] = icon + k[i] * (open + label[i]); total += w[i]; }
-            float mid = pill.Left + pill.Width / 2, track = mid - (noteRoom + total) / 2 + noteRoom;
-            var left = new float[n]; float x = track + PillPad;
-            for (int i = 0; i < n; i++) { left[i] = x; x += w[i] + PillGap; }
 
-            PillGlass(g, new RectangleF(track, trackTop, total, PillH), PillH / 2f, Color.FromArgb(140, 34, 34, 42), alpha);
-            if (note) DrawNotePill(g, new RectangleF(track - NoteGap - NoteSize, trackTop + 1, NoteSize, NoteSize), alpha, clickable);
+            // Compute exact full-width slot widths for endpoint tab "idx" so the capsule always spans 100% of row width.
+            Func<int, float[]> layoutFor = idx =>
+            {
+                var arr = new float[n];
+                float extra = labels ? open + label[idx] : 0f;
+                float iconSlot = Math.Max(26f, (usable - extra) / n);
+                for (int i = 0; i < n; i++) arr[i] = iconSlot + (i == idx ? extra : 0f);
+                return arr;
+            };
+            float[] waArr = layoutFor(a), wbArr = layoutFor(b);
+            var w = new float[n];
+            var left = new float[n];
+            float x = track + PillPad;
+            float minSlot = usable;
+            for (int i = 0; i < n; i++)
+            {
+                w[i] = waArr[i] + (wbArr[i] - waArr[i]) * f;
+                left[i] = x;
+                x += w[i] + PillGap;
+                minSlot = Math.Min(minSlot, Math.Min(waArr[i], wbArr[i]));
+            }
+            float glyph = Math.Min(21f / 24f, Math.Max(0.68f, minSlot / 36f));
 
-            // the highlight: from where it rests on one tab to where it rests on the other
-            float wa = icon + open + label[a], wb = icon + open + label[b];
-            float ra = mid - (noteRoom + edges + n * icon + open + label[a]) / 2 + noteRoom + PillPad + a * (icon + PillGap);
-            float rb = mid - (noteRoom + edges + n * icon + open + label[b]) / 2 + noteRoom + PillPad + b * (icon + PillGap);
-            PillGlass(g, new RectangleF(ra + (rb - ra) * f, ty, wa + (wb - wa) * f, h), h / 2f, Color.FromArgb(43, 255, 255, 255), alpha);
+            PillGlass(g, new RectangleF(track, trackTop, total, PillH), PillH / 2f, Color.FromArgb(22, 255, 255, 255), alpha);
+            if (note) DrawNotePill(g, new RectangleF(rowLeft, trackTop, NoteSize, NoteSize), alpha, clickable);
+
+            // Active highlight smoothly interpolates between endpoint a and endpoint b.
+            float ra = track + PillPad; for (int i = 0; i < a; i++) ra += waArr[i] + PillGap;
+            float rb = track + PillPad; for (int i = 0; i < b; i++) rb += wbArr[i] + PillGap;
+            PillGlass(g, new RectangleF(ra + (rb - ra) * f, ty, waArr[a] + (wbArr[b] - waArr[a]) * f, h), h / 2f, Color.FromArgb(46, 255, 255, 255), alpha);
 
             Point cur = clickable ? PointToClient(Cursor.Position) : new Point(-1000, -1000);
             using (var sf = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
                 for (int i = 0; i < n; i++)
                 {
                     var cell = new RectangleF(left[i], ty, w[i], h);
-                    var hit = new Rectangle((int)left[i], (int)trackTop, (int)Math.Ceiling(w[i]), (int)PillH);
+                    var hit = Rectangle.Round(cell);
                     bool hot = hit.Contains(cur) && k[i] < 0.5f;
-                    if (hot)
+                    if (hot && !PressFx.On)
                         using (var path = Continuous(cell, h / 2f))
-                        using (var br = new SolidBrush(A(Color.FromArgb(23, 255, 255, 255), alpha))) g.FillPath(br, path);
-                    Color ink = A(Color.FromArgb(hot ? 255 : 158 + (int)(97 * k[i]), 255, 255, 255), alpha);
-                    float cx = left[i] + icon / 2, cy = ty + h / 2;
+                        using (var br = new SolidBrush(A(Color.FromArgb(24, 255, 255, 255), alpha))) g.FillPath(br, path);
+                    Color ink = A(Color.FromArgb(hot ? 255 : 165 + (int)(90 * k[i]), 255, 255, 255), alpha);
+                    float cy = ty + h / 2f;
+                    // Optically center either the lone icon or the [icon + gap + label] pair inside the cell.
+                    float glyphW = 16f * glyph;
+                    float textGap = 6f;
+                    float groupW = glyphW + k[i] * (textGap + label[i]);
+                    float cx = left[i] + (w[i] - groupW) / 2f + glyphW / 2f;
                     TabGlyph(g, tabs[i], cx, cy, glyph, ink);
                     if (labels && k[i] > 0.02f)
                     {
                         var state = g.Save();
                         g.SetClip(cell, CombineMode.Intersect);
                         using (var br = new SolidBrush(A(Color.FromArgb((int)(255 * Math.Min(1, k[i] * 1.2f)), 255, 255, 255), alpha)))
-                            g.DrawStringAA(IslandTabCfg.Name(tabs[i]), tabFont, br, new RectangleF(cx + 9.5f + open * k[i], ty, label[i] + 8, h), sf);
+                            g.DrawStringAA(IslandTabCfg.Name(tabs[i]), tabFont, br, new RectangleF(cx + glyphW / 2f + textGap, ty, label[i] + 8, h), sf);
                         g.Restore(state);
                     }
                     if (TabBadge(tabs[i]))
                     {
-                        var dot = new RectangleF(left[i] + w[i] - 18, ty + 8, 9, 9);
-                        using (var ring = new SolidBrush(A(Color.FromArgb(150, 20, 20, 26), alpha))) g.FillEllipse(ring, RectangleF.Inflate(dot, 2, 2));
+                        var dot = new RectangleF(cx + 6f, ty + 6f, 8f, 8f);
+                        using (var ring = new SolidBrush(A(Color.FromArgb(180, 16, 16, 20), alpha))) g.FillEllipse(ring, RectangleF.Inflate(dot, 1.6f, 1.6f));
                         using (var red = new SolidBrush(A(IslandTheme.Badge, alpha))) g.FillEllipse(red, dot);
                     }
                     if (!clickable) continue;
@@ -219,8 +246,8 @@ namespace MacDock
             using (var path = Continuous(r, radius))
             {
                 using (var br = new SolidBrush(A(fill, alpha))) g.FillPath(br, path);
-                using (var shine = new LinearGradientBrush(RectangleF.Inflate(r, 1, 1), A(Color.FromArgb(62, 255, 255, 255), alpha), A(Color.FromArgb(26, 255, 255, 255), alpha), 90f))
-                if (!GlassRim.Around(g, r, radius, alpha / 255f * GlassRim.Soft))
+                using (var shine = new LinearGradientBrush(RectangleF.Inflate(r, 1, 1), A(Color.FromArgb(52, 255, 255, 255), alpha), A(Color.FromArgb(14, 255, 255, 255), alpha), 90f))
+                if (!GlassRim.Around(g, r, radius, alpha / 255f * GlassRim.Soft * 0.85f))
                     using (var rim = new Pen(shine, 1f)) g.DrawPath(rim, path);
             }
         }
@@ -229,8 +256,9 @@ namespace MacDock
         void DrawNotePill(Graphics g, RectangleF r, int alpha, bool clickable)
         {
             bool hot = !PressFx.On && clickable && r.Contains(PointToClient(Cursor.Position));
-            PillGlass(g, r, 16, hot ? Color.FromArgb(48, 255, 255, 255) : Color.FromArgb(140, 34, 34, 42), alpha);
-            DrawToolGlyph(g, "note", r.Left + r.Width / 2, r.Top + r.Height / 2, 1.1f, A(Color.FromArgb(255, 214, 10), alpha));
+            PillGlass(g, r, 14f, hot ? Color.FromArgb(44, 255, 255, 255) : Color.FromArgb(22, 255, 255, 255), alpha);
+            // With IslandSharp 1:1 pixel blit fixed, center square.and.pencil cleanly at geometric center.
+            DrawToolGlyph(g, "note", r.Left + r.Width / 2f, r.Top + r.Height / 2f, 0.98f, A(Color.FromArgb(255, 214, 10), alpha));
             if (!clickable) return;
             tabCells.Add(Rectangle.Round(r));
             hits.Add(new Hit { Rect = Rectangle.Round(r), Click = () => OpenEntry(false) });

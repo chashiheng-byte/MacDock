@@ -542,19 +542,24 @@ namespace MacDock
             mine = Panels.Create(id, new Point(Left + (int)(r.Left + r.Width / 2), Top + BarHeight), BarHeight, () =>
             {
                 if (panel != mine) return; // an older panel finishing its fade must not forget the newer one
+                bool wasTray = panelId == "tray";
                 panel = null;
                 panelId = null;
+                if (wasTray && !IsDisposed) { lastKey = null; Redraw(); }
             });
             panel = mine;
             panel.Show();
+            if (id == "tray") { lastKey = null; Redraw(); }
         }
 
         internal void ClosePanel()
         {
             GlassPanel old = panel;
+            bool wasTray = panelId == "tray";
             panel = null;
             panelId = null;
             if (old != null) old.BeginClose();
+            if (wasTray && !IsDisposed) { lastKey = null; Redraw(); }
         }
 
         protected override CreateParams CreateParams
@@ -725,6 +730,7 @@ namespace MacDock
             if (tick % 50 == 0) SystemInfo.UpdateNet();
             if (tick % 50 == 1) { PollBluetooth(); PollLinks(); }
             if (tick % 15 == 0) PollPrivacy();
+            if (tick == 15 || tick % 35 == 0) TrayIcons.AutoRefreshIfNeeded();
             if (tick % 5 == 0) PollWeatherItem();
             if (tick % 5 == 0)
             {
@@ -747,9 +753,9 @@ namespace MacDock
             if (Visible) HoverPrivacy(local);
             if (popup != null && hover >= 0 && hover != openMenu) OpenMenu(hover); // slide between menus like macOS
 
-            string key = string.Join("|", DateTime.Now.ToString("ddd d MMM h:mm tt"), appName, hoverTitle, openMenu,
+            string key = string.Join("|", AppLanguage.IsChinese ? "zh" : "en", AppLanguage.TopBarClock(DateTime.Now), appName, hoverTitle, openMenu,
                 SystemInfo.Cpu, SystemInfo.Ram, SetCfg.GetBool("stats-cpu", true), SetCfg.GetBool("stats-ram", true), SystemInfo.BatteryPercent, SystemInfo.Charging, SystemInfo.OnAc,
-                SystemInfo.Net, ScreenCapture.RecKey, ExtraStatsKey(), Feed.Unread, volumePercent, TrayIcons.BarOn ? TrayIcons.Cached.Count : -1, TrayIcons.Arrow, TrayIcons.Collapsible, TrayIcons.Collapsed, BtState, StatusKey(), PrivacyText(), weatherKey);
+                SystemInfo.Net, ScreenCapture.RecKey, ExtraStatsKey(), Feed.Unread, volumePercent, TrayIcons.Version, TrayIcons.BarOn ? TrayIcons.Cached.Count : -1, panel != null && panelId == "tray", TrayIcons.Arrow, TrayIcons.Collapsible, TrayIcons.Collapsed, BtState, StatusKey(), PrivacyText(), weatherKey);
             if (key != lastKey && (Visible || barMode == BarMode.Always))
             {
                 lastKey = key;
@@ -868,7 +874,7 @@ namespace MacDock
             float x = 10 + px;
             for (int i = 0; i < names.Length; i++)
             {
-                string shownName = i >= 2 ? AppLanguage.Text(names[i]) : names[i];
+                string shownName = i >= 1 ? AppLanguage.Text(names[i]) : names[i];
                 float w = i == LogoMenu ? 18 + px : (float)Math.Round(g.MeasureString(shownName, Typography.FontFor(i == AppMenu ? bold : regular, shownName), 1000, StringFormat.GenericTypographic).Width + 18 + px);
                 titleRects[i] = new RectangleF(x, 3, w, BarHeight - 7);
 
@@ -893,11 +899,11 @@ namespace MacDock
             var blocks = new Dictionary<string, Action>();
             blocks["clock"] = () =>
             {
-            string clock = DateTime.Now.ToString("ddd d MMM  h:mm tt", AppLanguage.DisplayCulture);
+            string clock = AppLanguage.TopBarClock(DateTime.Now);
             float clockW = Typography.MeasureTabular(g, clock, regular);
             right -= clockW;
             Typography.DrawTabular(g, clock, regular, white, right, 0, BaseHeight - 1);
-            float dateW = Typography.MeasureTabular(g, DateTime.Now.ToString("ddd d MMM  ", AppLanguage.DisplayCulture), regular);
+            float dateW = Typography.MeasureTabular(g, AppLanguage.TopBarDate(DateTime.Now), regular);
             Action openDate = () =>
             {
                 if (!ClockOpensWindows) { TogglePanel("clock"); return; }
@@ -1097,15 +1103,29 @@ namespace MacDock
             };
             blocks["tray"] = () =>
             {
-            // Chevron: opens Windows' own tray overflow (the hidden icons), up while it is open.
+            // Chevron: opens MacDock's macOS-style glass tray grid directly under the menu bar; right-click opens Windows' native overflow.
             if (TrayIcons.Arrow) {
+            bool trayPanelOpen = panel != null && panelId == "tray";
             right -= 12;
-            using (var pen = new Pen(Color.FromArgb(220, 255, 255, 255), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            var chevronRect = new RectangleF(right - 6, 0, 24, BarHeight);
+            if (trayPanelOpen)
             {
-                float cy = trayOpen ? 17 : 13, d = trayOpen ? -4 : 4;
+                using (var hp = Layered.RoundedRect(new RectangleF(right - 5, 4, 22, BarHeight - 8), 5f))
+                using (var hb = new SolidBrush(Color.FromArgb(52, 255, 255, 255)))
+                    g.FillPath(hb, hp);
+            }
+            using (var pen = new Pen(Color.FromArgb(225, 255, 255, 255), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            {
+                float cy = trayPanelOpen ? 17 : 13, d = trayPanelOpen ? -4 : 4;
                 g.DrawLines(pen, new[] { new PointF(right, cy), new PointF(right + 6, cy + d), new PointF(right + 12, cy) });
             }
-            AddHit("tray", right - 6, 24, ToggleTrayOverflow);
+            iconRects["tray"] = chevronRect;
+            hits.Add(new Hit
+            {
+                Rect = chevronRect,
+                Click = () => TogglePanel("tray"),
+                RightClick = () => { ClosePanel(); TrayIcons.OpenNativeOverflow(); }
+            });
             right -= 12;
             }
 
@@ -1160,7 +1180,7 @@ namespace MacDock
                             else g.DrawImage(ti.Icon, new Rectangle((int)Math.Round(ix), 7, 16, 16), 0, 0, ti.Icon.Width, ti.Icon.Height, GraphicsUnit.Pixel);
                             g.InterpolationMode = pi; g.PixelOffsetMode = po;
                             if (trayAnim > 0.99f)
-                                hits.Add(new Hit { Rect = new RectangleF(ix - 4, 0, 24, BarHeight), Click = () => { ClosePanel(); TrayIcons.Click(ti, false); }, RightClick = () => { ClosePanel(); TrayIcons.Click(ti, true); }, DoubleClick = () => { ClosePanel(); TrayIcons.Click(ti, 2); } });
+                                hits.Add(new Hit { Rect = new RectangleF(ix - 4, 0, 24, BarHeight), Click = () => { ClosePanel(); TrayIcons.Click(ti, false); }, RightClick = () => { ClosePanel(); Point sp = Cursor.Position; BeginInvoke(new Action(() => TrayIcons.ShowContextMenu(ti, sp))); }, DoubleClick = () => { ClosePanel(); TrayIcons.Click(ti, 2); } });
                         }
                         if (fade != null) fade.Dispose();
                         g.Restore(st);
@@ -1176,7 +1196,6 @@ namespace MacDock
             dim.Dispose();
         }
 
-        bool trayOpen;
         float trayAnim = 1f;
         VsyncDriver trayVsync;
         float trayFrom = 1f, trayGoal = 1f;
@@ -1213,19 +1232,6 @@ namespace MacDock
                 trayAnim = (float)(trayFrom + (trayGoal - trayFrom) * q);
             }
             lastKey = null;
-            Redraw();
-        }        // Win+B moves keyboard focus to the notification area; Enter then opens the overflow flyout, exactly like
-        // clicking the ^ on the taskbar. Nothing is injected and the taskbar itself is left alone.
-        void ToggleTrayOverflow()
-        {
-            ClosePanel();
-            trayOpen = !trayOpen;
-            if (trayOpen)
-            {
-                WinUtil.Combo(WinUtil.VK_LWIN, (byte)'B');
-                System.Threading.Tasks.Task.Delay(220).ContinueWith(t => WinUtil.Combo(0x0D));
-            }
-            else WinUtil.Combo(0x1B); // Esc closes the flyout
             Redraw();
         }
 
@@ -1425,7 +1431,7 @@ namespace MacDock
                     m.Add(DeskWidgets.HideEntry());
                     Wallpapers.AddNext(m, false);
                     m.Add(MenuEntry.Item("Check for Updates...", null, () => Updater.Run()));
-                    m.Add(MenuEntry.Item((DockForm.AutoHideOn ? "✓ " : "    ") + "Auto-hide Dock", null, () =>
+                    m.Add(MenuEntry.Item((DockForm.AutoHideOn ? "✓ " : "    ") + AppLanguage.Text("Auto-hide Dock"), null, () =>
                     {
                         SetCfg.SetBool("auto-hide-dock", !DockForm.AutoHideOn);
                         if (DockForm.Instance != null) DockForm.Instance.ApplyDockMode();
@@ -1445,19 +1451,22 @@ namespace MacDock
                     m.Add(MenuEntry.Sep());
                     m.Add(MenuEntry.Item("Lock Screen", "Win+L", Saver.Lock));
                     m.Add(MenuEntry.Item("Log Out...", null, Confirm("Sign out of Windows now?", () => Process.Start("shutdown", "/l"))));
+                    m.Add(MenuEntry.Sep());
+                    m.Add(MenuEntry.Item("Quit MacDock", null, Confirm("Stop MacDock completely?\n\nThe dock will close and will not come back on its own until you start MacDock yourself.", SetUi.ForceStop)));
                     break;
 
                 case AppMenu:
                     bool hasApp = target != IntPtr.Zero;
                     IntPtr win = target;
                     string exe = targetExe;
-                    m.Add(MenuEntry.Item("Show " + appName + " in Folder", null, !hasApp || exe == null ? null : (Action)(() => Process.Start("explorer.exe", "/select,\"" + exe + "\""))));
+                    string shownApp = AppLanguage.Text(appName);
+                    m.Add(MenuEntry.Item(AppLanguage.Format("Show {0} in Folder", shownApp), null, !hasApp || exe == null ? null : (Action)(() => Process.Start("explorer.exe", "/select,\"" + exe + "\""))));
                     m.Add(MenuEntry.Sep());
-                    m.Add(MenuEntry.Item("Hide " + appName, "Win+Down", !hasApp ? null : (Action)(() => MinimizeOne(win))));
+                    m.Add(MenuEntry.Item(AppLanguage.Format("Hide {0}", shownApp), "Win+Down", !hasApp ? null : (Action)(() => MinimizeOne(win))));
                     m.Add(MenuEntry.Item("Hide Others", null, !hasApp ? null : (Action)(() => HideOthers(exe))));
                     m.Add(MenuEntry.Item("Show All", null, ShowAll));
                     m.Add(MenuEntry.Sep());
-                    m.Add(MenuEntry.Item("Quit " + appName, "Alt+F4", !hasApp ? null : (Action)(() => Quit(exe))));
+                    m.Add(MenuEntry.Item(AppLanguage.Format("Quit {0}", shownApp), "Alt+F4", !hasApp ? null : (Action)(() => Quit(exe))));
                     break;
 
                 case 2:

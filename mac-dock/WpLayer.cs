@@ -120,7 +120,7 @@ namespace MacDock
 
         static Compositor compositor;
         static CompositionGraphicsDevice graphics;
-        static IntPtr context;
+        static IntPtr device, context;
         static UpdateSubresource upload;
         static Win window;
         static CompositionTarget target;
@@ -163,7 +163,7 @@ namespace MacDock
         static void Start()
         {
             if (compositor != null) return;
-            IntPtr controller, device;
+            IntPtr controller;
             CreateDispatcherQueueController(new DispatcherQueueOptions { Size = 12, ThreadType = 2, ApartmentType = 0 }, out controller);
             int level;
             int h = D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context); // hardware, BGRA
@@ -472,6 +472,11 @@ namespace MacDock
             if (target != null) { target.Dispose(); target = null; }
             foreach (string key in new List<string>(pictures.Keys)) Free(key);
             if (window != null) { if (window.Handle != IntPtr.Zero) { window.DestroyHandle(); Program.Log("Wallpaper layer removed"); } window = null; }
+            if (graphics != null) { try { ((IDisposable)graphics).Dispose(); } catch { } graphics = null; }
+            if (compositor != null) { try { ((IDisposable)compositor).Dispose(); } catch { } compositor = null; }
+            upload = null;
+            if (context != IntPtr.Zero) { try { Marshal.Release(context); } catch { } context = IntPtr.Zero; }
+            if (device != IntPtr.Zero) { try { Marshal.Release(device); } catch { } device = IntPtr.Zero; }
         }
     }
 }

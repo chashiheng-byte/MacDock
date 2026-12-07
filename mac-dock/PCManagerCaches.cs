@@ -27,7 +27,7 @@ namespace MacDock
                 bool open = Running(running);
                 kinds.Add(new PcJunk
                 {
-                    Name = name, Note = open ? "Quit " + running[0] + " first. Skipped while it is open" : note, Folders = there,
+                    Name = name, Note = open ? AppLanguage.Format("Quit {0} first. Skipped while it is open", running[0]) : note, Folders = there,
                     MinAgeHours = 24, Apps = running, Cache = true, Picked = ticked, Recommended = ticked
                 });
             };

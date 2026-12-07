@@ -107,7 +107,7 @@ namespace MacDock
 
         PCManagerApp() : base(Target)
         {
-            Text = "PC Manager";
+            Text = AppLanguage.Text("PC Manager");
             AutoScaleMode = AutoScaleMode.None;
             MinimumSize = new Size(P(720), P(480));
             Size = new Size(P(880), P(620));
@@ -204,11 +204,11 @@ namespace MacDock
         {
             if (Busy || junk == null) return;
             List<PcJunk> temp = junk.Take(2).ToList();
-            if (!Sure("Boost this PC?", "Permanently deletes " + Size_(temp.Sum(j => j.Bytes)) + " of temporary files older than a day, and frees idle memory. Documents, photos, videos and other personal files are kept.", "Boost")) return;
-            Start("Boosting…", total => "Freed " + Size_(total), temp.Select(CleanStep).Concat(new[] { MemoryStep() }), () => Work(null, () => junk = Measured(junk)));
+            if (!Sure("Boost this PC?", AppLanguage.Format("Permanently deletes {0} of temporary files older than a day, and frees idle memory. Documents, photos, videos and other personal files are kept.", Size_(temp.Sum(j => j.Bytes))), "Boost")) return;
+            Start("Boosting…", total => AppLanguage.Format("Freed {0}", Size_(total)), temp.Select(CleanStep).Concat(new[] { MemoryStep() }), () => Work(null, () => junk = Measured(junk)));
         }
 
-        void FreeMemory() { Start("Freeing memory…", total => "Freed " + Size_(total), new[] { MemoryStep() }); }
+        void FreeMemory() { Start("Freeing memory…", total => AppLanguage.Format("Freed {0}", Size_(total)), new[] { MemoryStep() }); }
 
         void CleanPicked()
         {
@@ -220,7 +220,7 @@ namespace MacDock
         void Trash(PcFile f)
         {
             if (!Sure("Move to Recycle Bin?", Path.GetFileName(f.Path) + " (" + Size_(f.Size) + ")", "Move to Bin")) return;
-            Work("Moving…", () => RecycleBin.Delete(new[] { f.Path }), () => { if (!File.Exists(f.Path)) { large.Remove(f); junk = null; removed.Insert(0, DateTime.Now.ToString("HH:mm") + "  " + Path.GetFileName(f.Path) + "  ·  to Recycle Bin"); status = "Moved " + Size_(f.Size) + " to the Recycle Bin."; Animate(); } });
+            Work("Moving…", () => RecycleBin.Delete(new[] { f.Path }), () => { if (!File.Exists(f.Path)) { large.Remove(f); junk = null; removed.Insert(0, DateTime.Now.ToString("HH:mm") + "  " + Path.GetFileName(f.Path) + "  ·  " + AppLanguage.Text("to Recycle Bin")); status = AppLanguage.Format("Moved {0} to the Recycle Bin.", Size_(f.Size)); Animate(); } });
         }
 
         static void Reveal(string path) { try { Process.Start("explorer.exe", "/select,\"" + path + "\""); } catch (Exception ex) { Program.Log(ex); } }
@@ -230,24 +230,24 @@ namespace MacDock
         {
             string why = TaskMgr.Why(r);
             if (why != null) { status = why; Invalidate(); return; }
-            if (!Sure("Quit “" + r.Name + "”?", "It is closed at once (PID " + r.Pid + "). Unsaved work in it is lost.", "Force Quit")) return;
+            if (!Sure(AppLanguage.Format("Quit “{0}”?", r.Name), AppLanguage.Format("It is closed at once (PID {0}). Unsaved work in it is lost.", r.Pid), "Force Quit")) return;
             try { using (Process p = Process.GetProcessById(r.Pid)) if (p.ProcessName.Equals(r.Name, StringComparison.OrdinalIgnoreCase)) p.Kill(); }
             catch (ArgumentException) { }
-            catch (Exception ex) { Program.Log(ex); status = "Windows didn't allow ending “" + r.Name + "”."; }
+            catch (Exception ex) { Program.Log(ex); status = AppLanguage.Format("Windows didn't allow ending “{0}”.", r.Name); }
             Sample();
         }
 
         void FlipStartup(PcStartup s)
         {
-            string risk = Risky(s) ? "Careful: this looks like a security, audio or driver helper, and something may stop working. " : "";
-            if (s.Enabled && !Sure("Turn off “" + s.Name + "” at sign-in?", risk + "It will no longer start by itself. You can turn it on again here.", "Turn Off")) return;
+            string risk = Risky(s) ? AppLanguage.Text("Careful: this looks like a security, audio or driver helper, and something may stop working. ") : "";
+            if (s.Enabled && !Sure(AppLanguage.Format("Turn off “{0}” at sign-in?", s.Name), risk + AppLanguage.Text("It will no longer start by itself. You can turn it on again here."), "Turn Off")) return;
             try { PcData.SetStartup(s, !s.Enabled); } catch (Exception ex) { Program.Log(ex); status = ex.Message; }
             Invalidate();
         }
 
         void FlipPopup(string name, bool on, Action<bool> set)
         {
-            if (on && !Sure("Turn off “" + name + "”?", "These pop-ups stop until you turn them on again here.", "Turn Off")) return;
+            if (on && !Sure(AppLanguage.Format("Turn off “{0}”?", AppLanguage.Text(name)), "These pop-ups stop until you turn them on again here.", "Turn Off")) return;
             try { set(!on); } catch (Exception ex) { Program.Log(ex); status = ex.Message; }
             Invalidate();
         }
@@ -269,11 +269,11 @@ namespace MacDock
                 l.Add(new Item { Donut = true });
                 AddRecommended(l);
                 l.Add(Head("Health"));
-                l.Add(new Item { Title = "Memory", Sub = Size_(free) + " free of " + Size_(total), Value = load + "%", Warn = load > 85, Bar = load / 100.0, Button = "Free Up", Run = FreeMemory });
+                l.Add(new Item { Title = "Memory", Sub = AppLanguage.Format("{0} free of {1}", Size_(free), Size_(total)), Value = load + "%", Warn = load > 85, Bar = load / 100.0, Button = "Free Up", Run = FreeMemory });
                 VolumeRow sys = Volumes.Rows.FirstOrDefault(v => v.System);
-                if (sys != null) l.Add(new Item { Title = "Storage", Sub = Size_(sys.Free) + " free on " + sys.Title, Bar = sys.Fraction, Warn = sys.Fraction > 0.9, Button = "Manage", Run = () => Go(1) });
-                if (junk != null) l.Add(new Item { Title = "Temporary files", Sub = junk[0].Files + junk[1].Files + " files", Value = Size_(junk[0].Bytes + junk[1].Bytes), Button = "Review", Run = () => Go(2) });
-                if (startup != null) l.Add(new Item { Title = "Startup apps", Value = startup.Count(s => s.Enabled) + " on", Button = "Review", Run = () => Go(4) });
+                if (sys != null) l.Add(new Item { Title = "Storage", Sub = AppLanguage.Format("{0} free on {1}", Size_(sys.Free), sys.Title), Bar = sys.Fraction, Warn = sys.Fraction > 0.9, Button = "Manage", Run = () => Go(1) });
+                if (junk != null) l.Add(new Item { Title = "Temporary files", Sub = AppLanguage.Format("{0} files", junk[0].Files + junk[1].Files), Value = Size_(junk[0].Bytes + junk[1].Bytes), Button = "Review", Run = () => Go(2) });
+                if (startup != null) l.Add(new Item { Title = "Startup apps", Value = AppLanguage.Format("{0} on", startup.Count(s => s.Enabled)), Button = "Review", Run = () => Go(4) });
                 if (security != null) l.Add(new Item { Title = "Protection", Value = security.All(f => f.Good) ? "Good" : "Needs attention", Warn = !security.All(f => f.Good), Button = "Details", Run = () => Go(7) });
                 if (PcData.RestartPending) l.Add(new Item { Title = "Restart needed", Sub = "An update finishes after a restart", Warn = true });
             }
@@ -295,7 +295,7 @@ namespace MacDock
             }
             else if (page == 2 && junk != null)
             {
-                l.Add(new Item { Title = "Selected: " + Size_(junk.Where(j => j.Picked && !j.Admin && !j.Ai).Sum(j => j.Bytes)), Button = "Clean", Run = CleanPicked, Second = "Rescan", Run2 = () => Load_(2, true) });
+                l.Add(new Item { Title = AppLanguage.Format("Selected: {0}", Size_(junk.Where(j => j.Picked && !j.Admin && !j.Ai).Sum(j => j.Bytes))), Button = "Clean", Run = CleanPicked, Second = "Rescan", Run2 = () => Load_(2, true) });
                 l.Add(Head("What to remove"));
                 foreach (PcJunk kind in junk.Where(k => !k.Ai).OrderBy(k => k.YourCall))
                 {
@@ -312,12 +312,12 @@ namespace MacDock
             }
             else if (page == 3 && procs != null)
             {
-                l.Add(new Item { Title = procs.Procs.Count + " processes", Sub = "CPU " + procs.SysCpu.ToString("0") + "%  ·  Memory " + procs.MemLoad + "%", Button = byCpu ? "Sort: CPU" : "Sort: Memory", Run = () => { byCpu = !byCpu; Invalidate(); }, Second = "Activity Monitor", Run2 = () => TaskMgr.Open(0) });
+                l.Add(new Item { Title = AppLanguage.Format("{0} processes", procs.Procs.Count), Sub = AppLanguage.Format("CPU {0}%  ·  Memory {1}%", procs.SysCpu.ToString("0"), procs.MemLoad), Button = byCpu ? "Sort: CPU" : "Sort: Memory", Run = () => { byCpu = !byCpu; Invalidate(); }, Second = "Activity Monitor", Run2 = () => TaskMgr.Open(0) });
                 l.Add(Head("Busiest"));
                 foreach (TmRow row in (byCpu ? procs.Procs.OrderByDescending(r => r.Cpu) : procs.Procs.OrderByDescending(r => r.Mem)).Take(40))
                 {
                     TmRow r = row;
-                    l.Add(new Item { Title = r.Name, Sub = "CPU " + r.Cpu.ToString("0.0") + "%" + (TaskMgr.Why(r) == null ? "" : "  ·  System process, protected"), Value = Size_(r.Mem), Button = TaskMgr.Why(r) == null ? "Quit" : null, Run = () => EndProcess(r) });
+                    l.Add(new Item { Title = r.Name, Sub = "CPU " + r.Cpu.ToString("0.0") + "%" + (TaskMgr.Why(r) == null ? "" : "  ·  " + AppLanguage.Text("System process, protected")), Value = Size_(r.Mem), Button = TaskMgr.Why(r) == null ? "Quit" : null, Run = () => EndProcess(r) });
                 }
             }
             else if (page == 4 && startup != null)
@@ -328,7 +328,7 @@ namespace MacDock
                 {
                     PcStartup s = entry;
                     bool own = s.Name.StartsWith("MacDock", StringComparison.OrdinalIgnoreCase);
-                    l.Add(new Item { Title = s.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? s.Name.Substring(0, s.Name.Length - 4) : s.Name, Sub = (Risky(s) ? "Recommended to keep  ·  " : "") + s.Where + "  ·  " + s.Command, Switch = s.Machine || own ? (bool?)null : s.Enabled, Value = s.Machine || own ? (s.Enabled ? "On" : "Off") : null, Flip = () => FlipStartup(s) });
+                    l.Add(new Item { Title = s.Name.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ? s.Name.Substring(0, s.Name.Length - 4) : s.Name, Sub = (Risky(s) ? AppLanguage.Text("Recommended to keep") + "  ·  " : "") + AppLanguage.Text(s.Where) + "  ·  " + s.Command, Switch = s.Machine || own ? (bool?)null : s.Enabled, Value = s.Machine || own ? (s.Enabled ? "On" : "Off") : null, Flip = () => FlipStartup(s) });
                 }
             }
             else if (page == 5 && browser != null)
@@ -424,8 +424,9 @@ namespace MacDock
             }
 
             int x = Side + P(22), right = w - P(22);
-            using (Font big = Typography.Pixel(24 * S, FontStyle.Bold, pages[page]))
-            using (var b = new SolidBrush(Ink)) g.DrawStringAA(pages[page], big, b, x - P(4), P(12));
+            string heading = AppLanguage.Text(pages[page]);
+            using (Font big = Typography.Pixel(24 * S, FontStyle.Bold, heading))
+            using (var b = new SolidBrush(Ink)) g.DrawStringAA(heading, big, b, x - P(4), P(12));
             if (status.Length > 0) Say(g, status, Typography.Secondary(), soft, new Rectangle(x, P(44), right - x, P(20)));
 
             List<Item> items = WithGhosts(Build());
@@ -475,7 +476,7 @@ namespace MacDock
                 foreach (var button in new[] { new { Label = it.Second, Run = it.Run2 }, new { Label = it.Button, Run = it.Run } })
                 {
                     if (button.Label == null) continue;
-                    int wide = TextRenderer.MeasureText(button.Label, Typography.Secondary()).Width + P(18);
+                    int wide = SetText.MeasureText(button.Label, Typography.Secondary(), new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + P(18);
                     var r = new Rectangle(end - wide, mid - P(13), wide, P(26));
                     bool main = button.Label == "Boost" || button.Label == "Clean" || button.Label == "Remove";
                     string id = "b" + i + button.Label;
@@ -486,13 +487,13 @@ namespace MacDock
                 }
                 if (it.Value != null)
                 {
-                    int wide = Math.Min(P(220), TextRenderer.MeasureText(it.Value, Typography.Secondary()).Width + P(6));
+                    int wide = Math.Min(P(220), SetText.MeasureText(it.Value, Typography.Secondary(), new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + P(6));
                     Say(g, it.Value, Typography.Secondary(), it.Warn ? Color.FromArgb(255, 105, 60) : soft, new Rectangle(end - wide, mid - P(13), wide, P(26)), TextFormatFlags.Right);
                     end -= wide + P(8);
                 }
                 bool two = !string.IsNullOrEmpty(it.Sub);
-                Say(g, it.Title, Typography.Body(), Ink, new Rectangle(left, row.Y + (two ? P(6) : P(14)), end - left, P(22)));
-                if (two) Say(g, it.Sub, Typography.Secondary(), it.Warn && it.Value == null && !it.Sweep ? Color.FromArgb(255, 105, 60) : soft, new Rectangle(left, row.Y + P(28), end - left, P(18)));
+                Say(g, it.Title, Typography.Body(), Ink, new Rectangle(left, row.Y + (two ? P(5) : P(14)), end - left, P(23)));
+                if (two) Say(g, it.Sub, Typography.Secondary(), it.Warn && it.Value == null && !it.Sweep ? Color.FromArgb(255, 105, 60) : soft, new Rectangle(left, row.Y + P(28), end - left, P(21)));
                 if (it.Bar >= 0)
                 {
                     var track = new Rectangle(left, row.Y + P(52), row.Right - P(14) - left, P(6));

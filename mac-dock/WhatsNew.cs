@@ -85,7 +85,7 @@ namespace MacDock
         WhatsNewForm(float forceScale, Size forceArea)
         {
             SetUi.Apply(SetUi.WantDark());
-            Text = "What's New in MacDock";
+            Text = AppLanguage.Text("What's New in MacDock");
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;

@@ -53,7 +53,7 @@ namespace MacDock
             catch (Exception ex) { Program.Log("language resource " + locale + ": " + ex.Message); }
         }
 
-        static string Unescape(string value) { return value.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\\", "\\"); }
+        static string Unescape(string value) { return value.Replace("\\r", "\r").Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\\", "\\"); }
 
         public static bool IsChinese
         {
@@ -75,6 +75,134 @@ namespace MacDock
         }
 
         public static void Reload() { loaded = false; }
+
+        public static bool Use24Hour
+        {
+            get
+            {
+                string v = SetCfg.Get("weather-clock");
+                if (v == "24") return true;
+                if (v == "12") return false;
+                return CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H");
+            }
+        }
+
+        public static DayOfWeek FirstDayOfWeek
+        {
+            get { return IsChinese ? DayOfWeek.Monday : CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek; }
+        }
+
+        static readonly string[] ZhWeekInitial = { "日", "一", "二", "三", "四", "五", "六" };
+        static readonly string[] ZhWeekShort = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+        static readonly string[] ZhWeekFull = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
+
+        public static string WeekdayInitial(DayOfWeek d)
+        {
+            if (IsChinese) return ZhWeekInitial[(int)d];
+            string s = CultureInfo.CurrentCulture.DateTimeFormat.ShortestDayNames[(int)d];
+            return string.IsNullOrEmpty(s) ? d.ToString().Substring(0, 1) : s.Substring(0, 1);
+        }
+
+        public static string WeekdayShort(DayOfWeek d)
+        {
+            return IsChinese ? ZhWeekShort[(int)d] : CultureInfo.CurrentCulture.DateTimeFormat.AbbreviatedDayNames[(int)d];
+        }
+
+        public static string WeekdayFull(DayOfWeek d)
+        {
+            return IsChinese ? ZhWeekFull[(int)d] : CultureInfo.CurrentCulture.DateTimeFormat.DayNames[(int)d];
+        }
+
+        public static string MonthFull(DateTime d)
+        {
+            return IsChinese ? d.Month + "月" : d.ToString("MMMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string MonthShort(DateTime d)
+        {
+            return IsChinese ? d.Month + "月" : d.ToString("MMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateYmd(DateTime d)
+        {
+            return IsChinese ? d.ToString("yyyy年M月d日", DisplayCulture) : d.ToString("d MMMM yyyy", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateYmdShort(DateTime d)
+        {
+            return IsChinese ? d.ToString("yyyy年M月d日", DisplayCulture) : d.ToString("d MMM yyyy", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateYm(DateTime d)
+        {
+            return IsChinese ? d.ToString("yyyy年M月", DisplayCulture) : d.ToString("MMMM yyyy", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateMd(DateTime d)
+        {
+            return IsChinese ? d.ToString("M月d日", DisplayCulture) : d.ToString("d MMMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateMdShort(DateTime d)
+        {
+            return IsChinese ? d.ToString("M月d日", DisplayCulture) : d.ToString("d MMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateWdMd(DateTime d)
+        {
+            return IsChinese ? d.ToString("M月d日", DisplayCulture) + " " + WeekdayFull(d.DayOfWeek) : d.ToString("dddd, d MMMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateWdMdY(DateTime d)
+        {
+            return IsChinese ? d.ToString("yyyy年M月d日", DisplayCulture) + " " + WeekdayFull(d.DayOfWeek) : d.ToString("dddd, d MMMM yyyy", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateShortWdMd(DateTime d)
+        {
+            return IsChinese ? d.ToString("M月d日", DisplayCulture) + " " + WeekdayShort(d.DayOfWeek) : d.ToString("ddd, d MMM", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatDateShortWdMdY(DateTime d)
+        {
+            return IsChinese ? d.ToString("yyyy年M月d日", DisplayCulture) + " " + WeekdayShort(d.DayOfWeek) : d.ToString("ddd, d MMM yyyy", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatTime(DateTime t, bool? force24 = null)
+        {
+            bool h24 = force24 ?? Use24Hour;
+            if (h24) return t.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return IsChinese ? t.ToString("tth:mm", DisplayCulture) : t.ToString("h:mm tt", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatTimeSeconds(DateTime t, bool? force24 = null)
+        {
+            bool h24 = force24 ?? Use24Hour;
+            if (h24) return t.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+            return IsChinese ? t.ToString("tth:mm:ss", DisplayCulture) : t.ToString("h:mm:ss tt", CultureInfo.CurrentCulture);
+        }
+
+        public static string FormatHour(DateTime t, bool? force24 = null)
+        {
+            bool h24 = force24 ?? Use24Hour;
+            if (h24) return IsChinese ? t.ToString("H时", DisplayCulture) : t.ToString("HH", CultureInfo.InvariantCulture);
+            return IsChinese ? t.ToString("tth时", DisplayCulture) : t.ToString("h tt", CultureInfo.CurrentCulture);
+        }
+
+        public static string TopBarDate(DateTime t)
+        {
+            return IsChinese ? t.ToString("M月d日 ", DisplayCulture) + WeekdayShort(t.DayOfWeek) + "  " : t.ToString("ddd d MMM  ", CultureInfo.CurrentCulture);
+        }
+
+        public static string TopBarClock(DateTime t)
+        {
+            return TopBarDate(t) + FormatTime(t);
+        }
+
+        public static string FormatFileDate(DateTime t)
+        {
+            return IsChinese ? t.ToString("yyyy/M/d HH:mm", DisplayCulture) : t.ToString("d MMM yyyy, HH:mm", CultureInfo.CurrentCulture);
+        }
 
         public static string Text(string value)
         {

@@ -124,7 +124,7 @@ namespace MacDock
             this.screen = screen;
             sc = Dpi.Of(screen);
             font = FontAt(9f, sc);
-            Text = "Screen Recording";
+            Text = AppLanguage.Text("Screen Recording");
             int x = P(10), y = P(30), h = P(38);
             int[] w = { 30, 46, 46, 46, 86, 80 };
             for (int i = 0; i < 6; i++)
@@ -187,7 +187,7 @@ namespace MacDock
             Label(g, "", font, white, Rectangle.Empty);
             if (hot >= 0)
             {
-                float w = g.MeasureString(Names[hot], font).Width + 18 * sc;
+                float w = g.MeasureStringAA(Names[hot], font).Width + 18 * sc;
                 float x = Math.Max(1, Math.Min(Width - w - 1, hit[hot].Left + hit[hot].Width / 2f - w / 2));
                 var tip = new RectangleF(x, 0, w, 19 * sc);
                 using (GraphicsPath p = Layered.RoundedRect(tip, 6 * sc)) using (var b = new SolidBrush(Color.FromArgb(235, 40, 40, 44))) g.FillPath(b, p);
@@ -401,7 +401,7 @@ namespace MacDock
 
         Rectangle Pill(Graphics g, string text, Point centre, Color fill)
         {
-            SizeF s = g.MeasureString(text, font);
+            SizeF s = g.MeasureStringAA(text, font);
             var r = new Rectangle(centre.X - (int)(s.Width / 2 + 14 * sc), centre.Y - (int)(15 * sc), (int)(s.Width + 28 * sc), (int)(30 * sc));
             using (GraphicsPath p = Layered.RoundedRect(r, r.Height / 2f)) using (var b = new SolidBrush(fill)) g.FillPath(b, p);
             Label(g, text, font, Color.White, r);

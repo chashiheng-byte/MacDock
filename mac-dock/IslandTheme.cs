@@ -9,14 +9,14 @@ namespace MacDock
     {
         // surfaces (white at this alpha over the black panel)
         public static readonly Color Panel = Color.Black;
-        public static readonly Color PillFill = White(33);          // the tab pill's track
-        public static readonly Color PillActive = White(52);
-        public static Color CardTop { get { return White(Styles.ClearWidgets ? 10 : 33); } }
-        public static Color CardBottom { get { return White(Styles.ClearWidgets ? 6 : 28); } }
-        public static Color Row { get { return White(Styles.ClearWidgets ? 8 : 20); } }
-        public static readonly Color Button = White(44);
-        public static readonly Color Rim = White(16);               // the one hairline
-        public static readonly Color PanelRim = White(38);
+        public static readonly Color PillFill = White(24);          // the tab pill's track
+        public static readonly Color PillActive = White(48);
+        public static Color CardTop { get { return White(Styles.ClearWidgets ? 14 : 24); } }
+        public static Color CardBottom { get { return White(Styles.ClearWidgets ? 8 : 14); } }
+        public static Color Row { get { return White(Styles.ClearWidgets ? 10 : 18); } }
+        public static readonly Color Button = White(38);
+        public static readonly Color Rim = White(26);               // crisp inner card hairline
+        public static readonly Color PanelRim = White(62);
         public static readonly Color Sheet = Color.FromArgb(24, 24, 24); // the edit view's dim sheet and bottom bar
 
         // text and accents

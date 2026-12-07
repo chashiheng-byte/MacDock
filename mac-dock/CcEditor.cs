@@ -243,11 +243,11 @@ namespace MacDock
             uses = CcPrivacy.On ? CcPrivacy.Last : new List<CapUse>();
 
             // Same horizontal place as the panel, so the tiles do not jump when editing starts.
-            int panelW = Px(CcLayout.Width) + 40;
-            int left = Math.Max(screen.Left, Math.Min(anchor.X - panelW / 2, screen.Right - panelW)) + 20 - Px(Pad);
+            int panelW = Px(CcLayout.Width + 28) + 40;
+            int left = Math.Max(screen.Left, Math.Min(anchor.X - panelW / 2, screen.Right - panelW)) + 20 + Px(14) - Px(Pad);
             int y = anchor.Y + 6 - Px(Pad) / 2;
             var bounds = new Rectangle(left, Math.Max(barBottom, y), Px(CcLayout.Width + Pad * 2), floor - Math.Max(barBottom, y));
-            top = anchor.Y + 6 - bounds.Top + (uses.Count > 0 ? Px(28 + CcLayout.Gap) : 0);
+            top = anchor.Y + 6 + Px(14) - bounds.Top + (uses.Count > 0 ? Px(28 + CcLayout.Gap) : 0);
 
             CreateSheet(bounds.Left);
             if (!LiveBlur.On) backdrop = GlassPanel.Snapshot(Rectangle.Union(bounds, sheetRect));

@@ -1854,18 +1854,21 @@ namespace MacDock
         {
             if (!fadedOut && Visible && WindowState == FormWindowState.Normal && e.CloseReason == CloseReason.UserClosing)
             {
+                if (fadingOut) { fadedOut = true; base.OnFormClosing(e); return; } // a second click on X closes immediately
                 e.Cancel = true;
-                if (fadingOut) return;
                 fadingOut = true;
                 double start = fade;
                 var sw = Stopwatch.StartNew();
                 var t = new FrameTimer(this);
+                var guard = new System.Windows.Forms.Timer { Interval = 500 };
+                guard.Tick += (s, ev) => { guard.Dispose(); t.Dispose(); if (!IsDisposed && !fadedOut) { fadedOut = true; Close(); } };
+                guard.Start();
                 t.Tick += (s, ev) =>
                 {
                     double k = Math.Min(1.0, sw.ElapsedMilliseconds / 160.0);
-                    if (IsDisposed) { t.Dispose(); return; }
+                    if (IsDisposed) { t.Dispose(); guard.Dispose(); return; }
                     SetFade(start * (1 - k));
-                    if (k >= 1.0) { t.Dispose(); fadedOut = true; Close(); }
+                    if (k >= 1.0) { t.Dispose(); guard.Dispose(); fadedOut = true; Close(); }
                 };
                 t.Start();
                 return;
@@ -1911,7 +1914,7 @@ namespace MacDock
         public SettingsForm()
         {
             Program.Mark = "SET apply-theme"; SetUi.Apply(SetUi.WantDark()); Program.Mark = "SET form-props";
-            Text = "MacDock Settings";
+            Text = AppLanguage.Text("MacDock Settings");
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true; MinimizeBox = true;
             try { Icon = DockForm.LogoIcon(); ShowIcon = true; } catch { }
@@ -2013,7 +2016,7 @@ namespace MacDock
             Action<string, string, string, Color> page = (key, name, glyph, color) =>
                 side.All.Add(new SetSide.Item { Kind = 0, Key = key, Name = AppLanguage.Text(name), Glyph = glyph, Color = color });
 
-            side.All.Add(new SetSide.Item { Kind = 2, Name = ProfileName.Current(), Key = "Launcher settings", Glyph = Avatars.Initial() });
+            side.All.Add(new SetSide.Item { Kind = 2, Name = ProfileName.Current(), Key = AppLanguage.Text("Launcher settings"), Glyph = Avatars.Initial() });
             Action<string> section = name => side.All.Add(new SetSide.Item { Kind = 3, Name = AppLanguage.Text(name) });
             section("MacDock");
             page("general", "General", "", Color.FromArgb(142, 142, 147));
@@ -2042,7 +2045,7 @@ namespace MacDock
             page("advanced", "Advanced", "\uE90F", Color.FromArgb(142, 142, 147));
             page("about", "About MacDock", "\uE946", Color.FromArgb(10, 132, 255));
             side.All.Add(new SetSide.Item { Kind = 1 });
-            side.All.Add(new SetSide.Item { Kind = 3, Name = "System" });
+            section("System");
             Color[] colors = { Color.FromArgb(10, 132, 255), Color.FromArgb(10, 132, 255), Color.FromArgb(48, 209, 88), Color.FromArgb(0, 122, 255), Color.FromArgb(255, 69, 58), Color.FromArgb(142, 142, 147), Color.FromArgb(10, 132, 255), Color.FromArgb(142, 142, 147), Color.FromArgb(255, 159, 10), Color.FromArgb(142, 142, 147) };
             for (int i = 0; i < SystemPages.Length; i++)
                 page(SystemPages[i][0], SystemPages[i][1], SystemPages[i][2], colors[i % colors.Length]);
@@ -2218,8 +2221,8 @@ namespace MacDock
 
         string TitleOf(string key)
         {
-            if (key == "profile") return "Profile";
-            foreach (string[] p in SubPages) if (p[0] == key) return p[2];
+            if (key == "profile") return AppLanguage.Text("Profile");
+            foreach (string[] p in SubPages) if (p[0] == key) return AppLanguage.Text(p[2]);
             foreach (var i in side.All) if (i.Kind == 0 && i.Key == key) return i.Name;
             return "";
         }
@@ -2858,7 +2861,7 @@ namespace MacDock
             {
                 string id = d.Id;
                 int pct = d.Internal && br >= 0 ? br : d.Percent;
-                string label = (!Displays.PerDisplay && d.Supported) || (screens.Count == 1 && d.Internal) ? "Brightness" : Typography.Safe(d.Name) + (d.Supported ? "" : " (no DDC/CI)");
+                string label = (!Displays.PerDisplay && d.Supported) || (screens.Count == 1 && d.Internal) ? "Brightness" : Typography.Safe(d.Name) + (d.Supported ? "" : AppLanguage.Text(" (no DDC/CI)"));
                 SliderRow(c, label, pct < 0 ? 0.5 : pct / 100.0, d.Supported, v => Displays.Set(id, (int)Math.Round(v * 100)));
             }
         }
@@ -2955,9 +2958,9 @@ namespace MacDock
 
         static string TimeoutText(int m)
         {
-            if (m == 0) return "Never";
-            if (m < 60) return m == 1 ? "1 minute" : m + " minutes";
-            return m % 60 == 0 ? (m / 60 == 1 ? "1 hour" : m / 60 + " hours") : (m / 60) + " h " + (m % 60) + " min";
+            if (m == 0) return AppLanguage.Text("Never");
+            if (m < 60) return m == 1 ? AppLanguage.Text("1 minute") : AppLanguage.Format("{0} minutes", m);
+            return m % 60 == 0 ? (m / 60 == 1 ? AppLanguage.Text("1 hour") : AppLanguage.Format("{0} hours", m / 60)) : AppLanguage.Format("{0} h {1} min", m / 60, m % 60);
         }
 
         // Option list for a timeout picker; a value set elsewhere (say 7 minutes) is slotted in so it shows as selected.
@@ -2972,7 +2975,7 @@ namespace MacDock
         {
             List<int> values;
             string[] opts = TimeoutOptions(current, out values);
-            PickerRow(card, label, opts, current < 0 ? -1 : values.IndexOf(current), i => set(values[i]), "Windows refused the change to \"" + label + "\".");
+            PickerRow(card, label, opts, current < 0 ? -1 : values.IndexOf(current), i => set(values[i]), AppLanguage.Format("Windows refused the change to \"{0}\".", AppLanguage.Text(label)));
         }
 
         void PowerControls()
@@ -2986,10 +2989,10 @@ namespace MacDock
             if (!battery) Info(c, "Battery", "None detected (desktop PC)");
             else
             {
-                string state = SystemInfo.Charging ? "Charging" : (SystemInfo.OnAc ? "Plugged in" : "On battery");
+                string state = AppLanguage.Text(SystemInfo.Charging ? "Charging" : (SystemInfo.OnAc ? "Plugged in" : "On battery"));
                 Info(c, "Battery level", SystemInfo.BatteryPercent + "%  -  " + state);
                 if (!SystemInfo.OnAc && SystemInfo.BatterySecondsLeft > 0)
-                    Info(c, "Time remaining", (SystemInfo.BatterySecondsLeft / 3600) + " h " + (SystemInfo.BatterySecondsLeft % 3600 / 60) + " min");
+                    Info(c, "Time remaining", AppLanguage.Format("{0} h {1} min", SystemInfo.BatterySecondsLeft / 3600, SystemInfo.BatterySecondsLeft % 3600 / 60));
                 Info(c, "Battery Saver now", SetSys.BatterySaverOn() ? "On" : "Off");
                 int lvl = SetSys.BatterySaverLevel();
                 ToggleAsync(c, "Turn on Battery Saver automatically", lvl < 0 ? (bool?)null : lvl > 0, on => SetSys.SetBatterySaverLevel(on ? 20 : 0), "Couldn't change Battery Saver." + refused, refresh);
@@ -3115,8 +3118,8 @@ namespace MacDock
             bool windows = WindowsKeys.Any(w => { int m, k; return HotkeyHook.TryParse(w, out m, out k) && m == mods && k == vk; });
             bool taken = CaptureKeys.Taken(cfgKey);
             if (!windows && !taken) return;
-            string why = taken ? text + " is already taken by Windows or another app, so it won't work here. Pick a different combination."
-                               : text + " is a Windows shortcut. MacDock may override it or never receive it.";
+            string why = taken ? AppLanguage.Format("{0} is already taken by Windows or another app, so it won't work here. Pick a different combination.", text)
+                               : AppLanguage.Format("{0} is a Windows shortcut. MacDock may override it or never receive it.", text);
             BeginInvoke((Action)(() => MacBox.Show(this, why, "MacDock")));
         }
 
@@ -3168,7 +3171,7 @@ namespace MacDock
                         if (HotkeyHook.TryParse(fixedKey, out dm, out dk) && dm == m && dk == k)
                         {
                             row.Value = show(); row.Invalidate();
-                            MacBox.Show(text + " is already used by " + (dk == 'D' ? "Dock keyboard focus" : "the recording shortcut") + ". Pick a different combination.", "MacDock");
+                            MacBox.Show(AppLanguage.Format("{0} is already used by {1}. Pick a different combination.", text, AppLanguage.Text(dk == 'D' ? "Dock keyboard focus" : "the recording shortcut")), "MacDock");
                             return;
                         }
                     foreach (string[] other in HotkeySlots)
@@ -3178,7 +3181,7 @@ namespace MacDock
                         if (HotkeyHook.TryParse(SetCfg.Get(other[0]) ?? other[1], out om, out ok, true) && om == m && ok == k)
                         {
                             row.Value = show(); row.Invalidate();
-                            MacBox.Show(text + " is already used by " + other[2] + ". Pick a different combination.", "MacDock");
+                            MacBox.Show(AppLanguage.Format("{0} is already used by {1}. Pick a different combination.", text, AppLanguage.Text(other[2])), "MacDock");
                             return;
                         }
                     }
@@ -3357,6 +3360,8 @@ namespace MacDock
                         AppLanguage.Reload();
                         OnUi(() =>
                         {
+                            Text = AppLanguage.Text("MacDock Settings");
+                            index = null;
                             searchHint.Text = AppLanguage.Text("Search");
                             if (searchPlaceholder) search.Text = AppLanguage.Text("Search");
                             side.All.Clear();
@@ -3411,7 +3416,7 @@ namespace MacDock
                             Toggle(c, t2.Title + (t2.Hidden ? "  (hidden)" : ""), traySel.Contains(t2.Key), v => { TrayIcons.SetSelected(t2.Key, v); });
                         }
                         if (trayItems.Count == 0) Note("No tray icons yet. Press Scan tray icons.");
-                        Link(c, "Scan tray icons (briefly opens the hidden-icons flyout)", null, () => TrayIcons.Scan(() => OnUi(() => BuildPage(current))));
+                        Link(c, "Scan tray icons", null, () => TrayIcons.Scan(() => OnUi(() => BuildPage(current))));
                     }
                     break;
 
@@ -3642,11 +3647,11 @@ namespace MacDock
                     Head("Display and spacing");
                     c = NewCard();
                         { int[] tr = { 0, 2, 4, 6, 8, 10 }; int tc; int.TryParse(SetCfg.Get("bar-reserve-trim"), out tc); int ti = Array.IndexOf(tr, tc); if (ti < 0) ti = 0;
-                          PickerRow(c, "Space reserved under the menu bar", tr.Select(v => v == 0 ? "Full bar height" : "Bar height minus " + v + " px").ToArray(), ti, i => { SetCfg.Set("bar-reserve-trim", tr[i].ToString(), false); TopBar.ReserveNow(); return true; }, "Couldn't change the reserved space."); }
+                          PickerRow(c, "Space reserved under the menu bar", tr.Select(v => v == 0 ? AppLanguage.Text("Full bar height") : AppLanguage.Format("Bar height minus {0} px", v)).ToArray(), ti, i => { SetCfg.Set("bar-reserve-trim", tr[i].ToString(), false); TopBar.ReserveNow(); return true; }, "Couldn't change the reserved space."); }
                         { var scr = Screen.AllScreens; string cm = SetCfg.Get("bar-monitor"); int mi = 0;
                           for (int k = 0; k < scr.Length; k++) if (string.Equals(scr[k].DeviceName, cm, StringComparison.OrdinalIgnoreCase)) mi = k + 1;
-                          var mo = new List<string> { "Main display" };
-                          for (int k = 0; k < scr.Length; k++) mo.Add("Display " + (k + 1) + " (" + scr[k].Bounds.Width + "x" + scr[k].Bounds.Height + ")" + (scr[k].Primary ? " - main" : ""));
+                          var mo = new List<string> { AppLanguage.Text("Main display") };
+                          for (int k = 0; k < scr.Length; k++) mo.Add(AppLanguage.Format("Display {0} ({1}x{2})", k + 1, scr[k].Bounds.Width, scr[k].Bounds.Height) + (scr[k].Primary ? AppLanguage.Text(" - main") : ""));
                           PickerRow(c, "Menu bar and island display", mo.ToArray(), mi, i => { SetCfg.Set("bar-monitor", i == 0 ? "" : scr[i - 1].DeviceName, false); return true; }, "Couldn't change the display."); }
                         { int[] sp = { 0, 2, 4, 6, 8, 10, 14, 18, 24 }; int cur; int.TryParse(SetCfg.Get("bar-spacing"), out cur); int si = Array.IndexOf(sp, cur); if (si < 0) si = 0;
                           PickerRow(c, "Extra spacing between items", sp.Select(v => v == 0 ? "None" : v + " px").ToArray(), si, i => { SetCfg.Set("bar-spacing", sp[i].ToString(), false); return true; }, "Couldn't change the spacing."); }
@@ -3664,8 +3669,8 @@ namespace MacDock
                     Toggle(c, "Show the tray arrow", TrayIcons.Arrow, v => { TrayIcons.Arrow = v; });
                     Toggle(c, "Fold tray icons into a small handle", TrayIcons.Collapsible, v => { TrayIcons.Collapsible = v; });
                     Toggle(c, "Keep them folded", TrayIcons.Collapsed, v => { TrayIcons.Collapsed = v; });
-                    Link(c, "Choose tray icons", TrayIcons.Selected().Count + " shown", () => GoTo("tray", true));
-                    Note("Click an icon to use it; scanning briefly opens the tray.");
+                    Link(c, "Choose tray icons", AppLanguage.Format("{0} shown", TrayIcons.Selected().Count), () => GoTo("tray", true));
+                    Note("Click the menu bar arrow to view background apps and pin icons; right-click the arrow for the native Windows tray.");
                     break;
 
                 case "menubar-clock": case "menubar-controls": case "menubar-status": case "menubar-tools": case "menubar-apps":
@@ -3693,7 +3698,7 @@ namespace MacDock
                     {
                         var names = BarLayout.Names;
                         var order = BarLayout.Order();
-                        var posOpts = Enumerable.Range(1, order.Count).Select(n => n == 1 ? "1 (far right)" : n == order.Count ? n + " (leftmost)" : n.ToString()).ToArray();
+                        var posOpts = Enumerable.Range(1, order.Count).Select(n => n == 1 ? AppLanguage.Text("1 (far right)") : n == order.Count ? AppLanguage.Format("{0} (leftmost)", n) : n.ToString()).ToArray();
                         for (int oi = 0; oi < order.Count; oi++)
                         {
                             string oid = order[oi];
@@ -3835,7 +3840,7 @@ namespace MacDock
                     Note("On: apps show their own icons instead of MacDock's.");
                     Head("Custom icon pack");
                     c = NewCard();
-                    Info(c, "Installed icons", IconPack.CustomPackCount() + " in custom-pack");
+                    Info(c, "Installed icons", AppLanguage.Format("{0} in custom-pack", IconPack.CustomPackCount()));
                     Link(c, "Install icon pack from folder...", null, () =>
                     {
                         using (var fd = new MacFolderDialog { Description = "Choose a folder of icons (PNG, ICO or ICNS named after each app)" })
@@ -3985,13 +3990,16 @@ namespace MacDock
             foreach (string row in LiveRows)
             {
                 string[] p = row.Split('|');
-                indexing.Add(new Hit { Page = p[0], PageName = TitleOf(p[0]), Section = p[1], Label = p[2] });
+                indexing.Add(new Hit { Page = p[0], PageName = TitleOf(p[0]), Section = AppLanguage.Text(p[1]), Label = AppLanguage.Text(p[2]), Note = p[1] + " " + p[2] });
             }
             foreach (string[] p in SystemPages)
             {
                 bool live = p[0] == "sys-display" || p[0] == "sys-network" || p[0] == "sys-power" || p[0] == "sys-personal";
                 for (int i = 3; i < p.Length; i++)
-                    indexing.Add(new Hit { Page = p[0], PageName = p[1], Section = live ? "More..." : p[1], Label = p[i].Substring(0, p[i].IndexOf('|')) });
+                {
+                    string rawLabel = p[i].Substring(0, p[i].IndexOf('|'));
+                    indexing.Add(new Hit { Page = p[0], PageName = AppLanguage.Text(p[1]), Section = AppLanguage.Text(live ? "More..." : p[1]), Label = AppLanguage.Text(rawLabel), Note = p[1] + " " + rawLabel });
+                }
             }
             index = indexing; indexing = null;
             Program.Log("SET search index " + index.Count + " entries in " + indexClock.ElapsedMilliseconds + " ms, one page per tick");
@@ -4073,7 +4081,7 @@ namespace MacDock
                         Link(c, h.Label, h.Section == h.Label || h.Section == h.PageName ? null : h.Section, () => BeginInvoke((Action)(() => OpenHit(hit))));
                     }
                 }
-            if (hits.Count > Max) Note((hits.Count - Max) + " more results. Type more to narrow them down.");
+            if (hits.Count > Max) Note(AppLanguage.Format("{0} more results. Type more to narrow them down.", hits.Count - Max));
             Relayout();
         }
 

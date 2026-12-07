@@ -216,7 +216,7 @@ namespace MacDock
             int others = Math.Min(3, rows.Length - 1);
             float x = r.Left + 28 + dia, side = others > 0 ? 100 * s : 0, mid = r.Right - 18 - side - x;
             CardText(c, StorageInfo.Size(sys.Free), bigFont, FreeTint(sys), x, r.Top + 30 * s, mid, 32 * s);
-            CardText(c, "free of " + StorageInfo.Size(sys.Total) + " on " + sys.Letter, nameFont, Secondary, x, r.Top + 63 * s, mid, 18 * s);
+            CardText(c, AppLanguage.Format("free of {0} on {1}", StorageInfo.Size(sys.Total), sys.Letter), nameFont, Secondary, x, r.Top + 63 * s, mid, 18 * s);
             float rx = r.Right - 18 - side, y = r.Top + 29 * s + (3 - others) * 9.5f * s;
             for (int i = 1; i <= others; i++, y += 19 * s)
             {
@@ -295,9 +295,9 @@ namespace MacDock
                 card.Height = (76 + lines * 18 + (lines > 0 ? 4 : 0) + (note != null ? 20 : 0)) * s;
                 S.Round(g, card, 16 * s, S.Fill(a));
                 float x = left + 12, inner = w - 24;
-                S.Say(g, StorageInfo.Size(sys.Used) + " of " + StorageInfo.Size(sys.Total) + " used", S.TitleFont, S.White(a), new RectangleF(x, y + 8 * s, inner, 26 * s));
+                S.Say(g, AppLanguage.Format("{0} of {1} used", StorageInfo.Size(sys.Used), StorageInfo.Size(sys.Total)), S.TitleFont, S.White(a), new RectangleF(x, y + 8 * s, inner, 26 * s));
                 S.Say(g, sys.Title, S.Caption, S.Gray(a), new RectangleF(x, y + 34 * s, inner, 17 * s));
-                S.Say(g, StorageInfo.Size(sys.Free) + " free", S.Row, IslandSheet.A(FreeTint(sys), a), new RectangleF(x, y + 33 * s, inner, 18 * s), StringAlignment.Far);
+                S.Say(g, AppLanguage.Format("{0} free", StorageInfo.Size(sys.Free)), S.Row, IslandSheet.A(FreeTint(sys), a), new RectangleF(x, y + 33 * s, inner, 18 * s), StringAlignment.Far);
                 var bar = new RectangleF(x, y + 56 * s, inner, 12 * s);
                 S.Round(g, bar, bar.Height / 2, IslandSheet.A(Color.FromArgb(50, 255, 255, 255), a));
                 float at = 0;

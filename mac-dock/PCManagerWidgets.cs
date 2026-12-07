@@ -39,11 +39,11 @@ namespace MacDock
         {
             long free, total;
             PcData.Memory(out load, out free, out total);
-            memory = Status ?? StorageInfo.Size(free) + " free of " + StorageInfo.Size(total);
+            memory = Status ?? AppLanguage.Format("{0} free of {1}", StorageInfo.Size(free), StorageInfo.Size(total));
             Volumes.Want();
             VolumeRow sys = Volumes.Rows.FirstOrDefault(v => v.System);
             disk = sys == null ? 0 : sys.Fraction;
-            storage = sys == null ? "Reading drives…" : StorageInfo.Size(sys.Free) + " free on " + sys.Letter;
+            storage = sys == null ? AppLanguage.Text("Reading drives…") : AppLanguage.Format("{0} free on {1}", StorageInfo.Size(sys.Free), sys.Letter);
         }
     }
 
@@ -56,10 +56,10 @@ namespace MacDock
             PcGlance.Read(out load, out memory, out disk, out storage);
             CardHeader(c, r, "drive", "PC Manager", SysBlue);
             float x = r.Left + 18, w = r.Width - 36;
-            CardText(c, "Memory " + load + "%", boldFont, Color.White, x, r.Top + 28 * s, w / 2, 18 * s);
+            CardText(c, AppLanguage.Format("Memory {0}%", load), boldFont, Color.White, x, r.Top + 28 * s, w / 2, 18 * s);
             CardText(c, memory, nameFont, Secondary, x + w / 2, r.Top + 28 * s, w / 2, 18 * s, StringAlignment.Far);
             Bar(c, x, r.Top + 48 * s, w, 6 * s, load / 100.0, load > 85 ? SysOrange : SysBlue);
-            CardText(c, "Storage " + (int)Math.Round(disk * 100) + "%", boldFont, Color.White, x, r.Top + 60 * s, w / 2, 18 * s);
+            CardText(c, AppLanguage.Format("Storage {0}%", (int)Math.Round(disk * 100)), boldFont, Color.White, x, r.Top + 60 * s, w / 2, 18 * s);
             CardText(c, storage, nameFont, Secondary, x + w / 2, r.Top + 60 * s, w / 2, 18 * s, StringAlignment.Far);
             Bar(c, x, r.Top + 80 * s, w, 6 * s, disk, disk > 0.9 ? SysOrange : SysTeal);
         }
@@ -76,7 +76,7 @@ namespace MacDock
                 float s = S.Ds, x = p.Left + 18, w = p.Width - 36, y = p.Top + 8 * s;
                 int load; string memory, storage; double disk;
                 PcGlance.Read(out load, out memory, out disk, out storage);
-                foreach (var row in new[] { Tuple.Create("Memory " + load + "%", memory, load / 100f), Tuple.Create("Storage " + (int)Math.Round(disk * 100) + "%", storage, (float)disk) })
+                foreach (var row in new[] { Tuple.Create(AppLanguage.Format("Memory {0}%", load), memory, load / 100f), Tuple.Create(AppLanguage.Format("Storage {0}%", (int)Math.Round(disk * 100)), storage, (float)disk) })
                 {
                     S.Say(g, row.Item1, S.Row, S.White(a), new RectangleF(x, y, w, 20 * s), StringAlignment.Near);
                     S.Say(g, row.Item2, S.Caption, S.Gray(a), new RectangleF(x, y, w, 20 * s), StringAlignment.Far);
@@ -99,7 +99,7 @@ namespace MacDock
             float w = r.Width - 32;
             T(g, "PC Manager", 13, true, Blue, 16, 12, w, 18);
             float y = 36, step = size == 0 ? 36 : 40;
-            foreach (var row in new[] { Tuple.Create("Memory " + load + "%", memory, load / 100.0, load > 85), Tuple.Create("Storage " + (int)Math.Round(disk * 100) + "%", storage, disk, disk > 0.9) })
+            foreach (var row in new[] { Tuple.Create(AppLanguage.Format("Memory {0}%", load), memory, load / 100.0, load > 85), Tuple.Create(AppLanguage.Format("Storage {0}%", (int)Math.Round(disk * 100)), storage, disk, disk > 0.9) })
             {
                 T(g, row.Item1, 12, true, Color.White, 16, y, w, 16);
                 if (size != 0) T(g, row.Item2, 11, false, Color.FromArgb(160, 255, 255, 255), 16, y, w, 16, StringAlignment.Far);
@@ -111,7 +111,7 @@ namespace MacDock
                 foreach (VolumeRow v in Volumes.Rows.Where(d => !d.System).Take(4))
                 {
                     T(g, v.Title, 11, false, Color.White, 16, y + 4, w, 16);
-                    T(g, StorageInfo.Size(v.Free) + " free", 11, false, Color.FromArgb(160, 255, 255, 255), 16, y + 4, w, 16, StringAlignment.Far);
+                    T(g, AppLanguage.Format("{0} free", StorageInfo.Size(v.Free)), 11, false, Color.FromArgb(160, 255, 255, 255), 16, y + 4, w, 16, StringAlignment.Far);
                     Fill(g, Color.FromArgb(45, 255, 255, 255), new RectangleF(16, y + 22, w, 4), 2);
                     Fill(g, Blue, new RectangleF(16, y + 22, Math.Max(4, w * (float)v.Fraction), 4), 2);
                     y += 34;
@@ -153,8 +153,8 @@ namespace MacDock
             PcGlance.Read(out load, out memory, out disk, out storage);
             var m = new List<MenuEntry>
             {
-                MenuEntry.Item("Memory " + load + "%  ·  " + memory, null, null),
-                MenuEntry.Item("Storage: " + storage, null, null),
+                MenuEntry.Item(AppLanguage.Format("Memory {0}%  ·  {1}", load, memory), null, null),
+                MenuEntry.Item(AppLanguage.Format("Storage: {0}", storage), null, null),
                 MenuEntry.Sep(),
                 MenuEntry.Item("Free Up Memory", null, PcGlance.FreeUp),
                 MenuEntry.Item("Open PC Manager", null, PCManagerApp.OpenWindow),

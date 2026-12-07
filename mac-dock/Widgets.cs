@@ -500,13 +500,13 @@ namespace MacDock
         void DrawCal(Graphics g, RectangleF rc)
         {
             DateTime now = DateTime.Now, first = new DateTime(now.Year, now.Month, 1);
-            T(g, now.ToString("MMMM yyyy", CultureInfo.CurrentCulture), 15, FontStyle.Bold, Color.White, new RectangleF(rc.X, rc.Y, rc.Width, 28 * sc), StringAlignment.Near, StringAlignment.Center);
+            T(g, AppLanguage.FormatDateYm(now), 15, FontStyle.Bold, Color.White, new RectangleF(rc.X, rc.Y, rc.Width, 28 * sc), StringAlignment.Near, StringAlignment.Center);
             float cw = rc.Width / 7f, ch = 26 * sc, top = rc.Y + 32 * sc;
-            int start = (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek;
+            int start = (int)AppLanguage.FirstDayOfWeek;
             for (int i = 0; i < 7; i++)
             {
                 DayOfWeek d = (DayOfWeek)((start + i) % 7);
-                T(g, CultureInfo.CurrentCulture.DateTimeFormat.GetShortestDayName(d), 11, FontStyle.Bold, Dim, new RectangleF(rc.X + i * cw, top, cw, ch), StringAlignment.Center, StringAlignment.Center);
+                T(g, AppLanguage.WeekdayInitial(d), 11, FontStyle.Bold, Dim, new RectangleF(rc.X + i * cw, top, cw, ch), StringAlignment.Center, StringAlignment.Center);
             }
             int offset = ((int)first.DayOfWeek - start + 7) % 7, days = DateTime.DaysInMonth(now.Year, now.Month);
             for (int d = 1; d <= days; d++)
@@ -595,7 +595,7 @@ namespace MacDock
         {
             var l = new List<WidgetRow>();
             DateTime n = DateTime.Now;
-            l.Add(WidgetRow.Big(n.ToString("T", CultureInfo.CurrentCulture), n.ToString("dddd, d MMMM", CultureInfo.CurrentCulture)));
+            l.Add(WidgetRow.Big(AppLanguage.FormatTimeSeconds(n), AppLanguage.FormatDateWdMd(n)));
             l.Add(WidgetRow.Title("World clocks"));
             foreach (string[] z in Zones)
                 try
@@ -603,7 +603,7 @@ namespace MacDock
                     TimeZoneInfo tz = TimeZoneInfo.FindSystemTimeZoneById(z[1]);
                     DateTime t = TimeZoneInfo.ConvertTime(DateTime.UtcNow, tz);
                     int days = (t.Date - n.Date).Days;
-                    l.Add(WidgetRow.Line(z[0], t.ToString("t", CultureInfo.CurrentCulture) + (days > 0 ? "  +1d" : days < 0 ? "  -1d" : "")));
+                    l.Add(WidgetRow.Line(z[0], AppLanguage.FormatTime(t) + (days > 0 ? AppLanguage.Text("  +1d") : days < 0 ? AppLanguage.Text("  -1d") : "")));
                 }
                 catch { }
             return l;
@@ -628,7 +628,7 @@ namespace MacDock
             if (!styled) using (var b = new SolidBrush(Color.FromArgb(255, 69, 58))) g.FillRectangle(b, band);
             g.Restore(save);
             DateTime n = DateTime.Now;
-            Txt(g, n.ToString("ddd", CultureInfo.CurrentCulture).ToUpper(), s * 0.19f, FontStyle.Bold, styled ? Color.FromArgb(255, 69, 58) : Color.White, band, StringAlignment.Center, StringAlignment.Center, null);
+            Txt(g, AppLanguage.WeekdayShort(n.DayOfWeek).ToUpper(), s * 0.19f, FontStyle.Bold, styled ? Color.FromArgb(255, 69, 58) : Color.White, band, StringAlignment.Center, StringAlignment.Center, null);
             Txt(g, n.Day.ToString(), s * 0.5f, FontStyle.Regular, Color.FromArgb(30, 30, 34), new RectangleF(2, s * 0.3f, s - 4, s * 0.68f), StringAlignment.Center, StringAlignment.Center, null);
         }
         public override List<WidgetRow> Rows() { return new List<WidgetRow> { WidgetRow.Calendar() }; }

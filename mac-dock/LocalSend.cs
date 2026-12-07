@@ -325,11 +325,11 @@ namespace MacDock
                 {
                     Log("send: prepare-upload failed: " + ex.GetType().Name + " " + ex.Message + (ex.InnerException != null ? " / " + ex.InnerException.Message : ""));
                     var he = ex as LsHttpException;
-                    if (he != null && he.Status == 403) return peer.Alias + " declined the transfer.";
-                    if (he != null && he.Status == 409) return peer.Alias + " is busy with another transfer.";
+                    if (he != null && he.Status == 403) return AppLanguage.Format("{0} declined the transfer.", peer.Alias);
+                    if (he != null && he.Status == 409) return AppLanguage.Format("{0} is busy with another transfer.", peer.Alias);
                     throw;
                 }
-                if (string.IsNullOrWhiteSpace(reply)) return "Nothing to send (" + peer.Alias + " has no use for these files).";
+                if (string.IsNullOrWhiteSpace(reply)) return AppLanguage.Format("Nothing to send ({0} has no use for these files).", peer.Alias);
                 var resp = json.DeserializeObject(reply) as Dictionary<string, object>;
                 string session = Str(resp, "sessionId");
                 var tokens = resp["files"] as Dictionary<string, object>;
@@ -338,14 +338,14 @@ namespace MacDock
                 {
                     object tok; if (!tokens.TryGetValue(kv.Key, out tok)) continue; // receiver skipped this file
                     var fi = new FileInfo(kv.Value);
-                    if (progress != null) progress("Sending " + names[kv.Key] + " (" + (sent + 1) + "/" + tokens.Count + ")");
+                    if (progress != null) progress(AppLanguage.Format("Sending {0} ({1}/{2})", names[kv.Key], sent + 1, tokens.Count));
                     string url = baseUrl + "upload?sessionId=" + Uri.EscapeDataString(session) + "&fileId=" + Uri.EscapeDataString(kv.Key) + "&token=" + Uri.EscapeDataString(tok.ToString());
                     using (FileStream f = new FileStream(kv.Value, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                         HttpCall(url, "POST", Mime(fi.Extension), f, fi.Length, 600000);
                     Log("send: uploaded " + fi.Name);
                     sent++;
                 }
-                return "Sent " + sent + (sent == 1 ? " file" : " files") + " to " + peer.Alias + ".";
+                return AppLanguage.Format(sent == 1 ? "Sent {0} file to {1}." : "Sent {0} files to {1}.", sent, peer.Alias);
             }
             catch (Exception ex)
             {
@@ -707,11 +707,11 @@ namespace MacDock
                         }
                         if (n == null) throw last ?? new Exception("no free port");
                         n.Confirm = (who, count, summary) =>
-                            AutoAccept ? true : MacBox.Show(who + " wants to send you " + count + (count == 1 ? " file" : " files") + ":\r\n\r\n" + summary + "\r\n\r\nAccept?\r\nSaved to: " + n.SaveDir,
+                            AutoAccept ? true : MacBox.Show(AppLanguage.Format(count == 1 ? "{0} wants to send you {1} file:\r\n\r\n{2}\r\n\r\nAccept?\r\nSaved to: {3}" : "{0} wants to send you {1} files:\r\n\r\n{2}\r\n\r\nAccept?\r\nSaved to: {3}", who, count, summary, n.SaveDir),
                                 "LocalSend", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000) == DialogResult.Yes;
                         n.Received = (who, paths) =>
                         {
-                            Status = "Received " + paths.Length + (paths.Length == 1 ? " file" : " files") + " from " + who;
+                            Status = AppLanguage.Format(paths.Length == 1 ? "Received {0} file from {1}" : "Received {0} files from {1}", paths.Length, who);
                             try { Process.Start("explorer.exe", "/select,\"" + paths[0] + "\""); } catch { }
                         };
                         n.Log = s => { try { Program.Log("localsend " + s); } catch { } };

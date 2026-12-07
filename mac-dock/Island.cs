@@ -29,12 +29,12 @@ namespace MacDock
         static readonly int IdleW = TopBar.BaseHeight - 10, IdleH = TopBar.BaseHeight - 10;
         // Layout is in design units (see IslandDpi.cs); the monitor's DPI is part of IslandCfg.Scale.
         const float Ds = IslandCfg.DesignDs;
-        static int HeaderH { get { return (int)Math.Max(52 * Ds, 43 + 18 * Ds) + IslandTheme.CardInset - 1; } } // clock or battery label, then one gap
+        static int HeaderH { get { return (int)Math.Max(56 * Ds, 46 + 18 * Ds) + IslandTheme.CardInset + 2; } } // clock or battery label, then one gap
         static int MediaH { get { return (int)(46 * Ds); } }
         static int RowSlot { get { return (int)(50 * Ds); } } // room for two full lines with descenders
         static int RowH { get { return RowSlot - 2 + IslandTheme.CardInset; } } // a notification tile and the gap under it
         static int FooterH { get { return (int)(30 * Ds) + 6; } }
-        static int TabH { get { return IslandTabCfg.BarOn ? 43 + IslandTheme.CardInset : 0; } } // the tab pill and the gap before the first tile
+        static int TabH { get { return IslandTabCfg.BarOn ? 44 + IslandTheme.CardInset : 0; } } // the tab pill and the gap before the first tile
         readonly Timer timer = new Timer();
         // The pill is an under-damped spring, so it overshoots slightly when it opens, like the real island.
         const double Omega = IslandTheme.OpenSpring, Zeta = 1.0; // open, close and pop-ups: no bounce
@@ -150,6 +150,7 @@ namespace MacDock
 
             Feed.Arrived += OnNotification;
             DriveNotices.Start();
+            ShellNotices.Start();
             Feed.Changed += () => { frame = 0; };
 
             timer.Interval = 50;
@@ -239,7 +240,7 @@ namespace MacDock
             if (ToastMirror.On) // top-right banner, alone or beside the Island pop
             {
                 if (IslandRules.Listed(n) && IslandRules.Allows("notif"))
-                    UpdateToast.Mirror(n, IconFor(n), () => { if (ActivateOwner(n)) Feed.Remove(n); });
+                    UpdateToast.Mirror(n, IconFor(n), () => OpenNotificationAsync(n));
                 if (ToastMirror.Style != "both") return;
             }
             if (!Enabled || !NotifsOn || mode == Mode.Panel || !IslandRules.Listed(n) || !IslandRules.Allows("notif")) return;
@@ -716,24 +717,42 @@ namespace MacDock
                     if (!solid.IsEmpty)
                         using (var hole = new Region(RectangleF.FromLTRB((solid.Left + 1) / us, (solid.Top + 1) / us, (solid.Right - 1) / us, (solid.Bottom - 1) / us))) g.ExcludeClip(hole);
 
-                    // Faint shadow so the pill separates from dark wallpapers.
-                    // Strength follows how open the pill is, so it fades in/out instead of popping.
+                    // Soft multi-layered shadow so the obsidian glass pill floats cleanly over bright and dark wallpapers alike.
                     float open = (float)Math.Max(0, Math.Min(1, (curW - IdleW) / 100.0));
-                    int shadowA = (int)(22 * open);
-                    if (shadowA > 0 && !TimerEdged) // the timer island has a hard edge, no halo
-                        using (var sb = new SolidBrush(Color.FromArgb(shadowA, 0, 0, 0)))
-                            for (int i = 2; i >= 2; i--)
-                            {
-                                RectangleF s = pill;
-                                s.Inflate(i * 2f, i * 2f);
-                                s.Offset(0, i);
-                                using (GraphicsPath sp = Continuous(s, radius + i * 2f))
-                                    g.FillPath(sb, sp);
-                            }
+                    if (open > 0.02f && !TimerEdged)
+                    {
+                        for (int i = 4; i >= 1; i--)
+                        {
+                            int sa = (int)((11 - i * 2) * open);
+                            if (sa <= 0) continue;
+                            RectangleF s = pill;
+                            s.Inflate(i * 1.4f, i * 1.4f);
+                            s.Offset(0, i * 1.15f);
+                            using (var sb = new SolidBrush(Color.FromArgb(sa, 0, 0, 0)))
+                            using (GraphicsPath sp = Continuous(s, radius + i * 1.4f))
+                                g.FillPath(sb, sp);
+                        }
+                    }
 
                     using (var fill = new SolidBrush(Color.Black))
                         g.FillPath(fill, path);
+                    // Subtle top ambient sheen & crisp macOS specular glass rim when expanded.
+                    if (open > 0.08f && !TimerEdged)
+                    {
+                        float sheenH = Math.Min(pill.Height * 0.45f, 120f);
+                        var sheenRect = new RectangleF(pill.Left, pill.Top, pill.Width, Math.Max(4f, sheenH));
+                        using (var sheen = new LinearGradientBrush(sheenRect, Color.FromArgb((int)(16 * open), 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                            g.FillPath(sheen, path);
+                    }
                     DrawHubGlow(g, pill, radius);
+                    if (open > 0.08f && !TimerEdged)
+                    {
+                        var rimRect = RectangleF.Inflate(pill, -0.5f, -0.5f);
+                        using (GraphicsPath rimPath = Continuous(rimRect, Math.Max(1f, radius - 0.5f)))
+                        using (var rimBrush = new LinearGradientBrush(pill, Color.FromArgb((int)(66 * open), 255, 255, 255), Color.FromArgb((int)(14 * open), 255, 255, 255), LinearGradientMode.Vertical))
+                        using (var rimPen = new Pen(rimBrush, 1f))
+                            g.DrawPath(rimPen, rimPath);
+                    }
                     g.Restore(whole);
 
                     // Content fades in as the pill opens, and is clipped to the pill.
@@ -857,14 +876,26 @@ namespace MacDock
         // Date and time on the left, battery ring on the right.
         void DrawHeader(Graphics g, RectangleF pill, Brush white, Brush gray, StringFormat left, int alpha)
         {
-            g.DrawStringAA(DateTime.Now.ToString("h:mm"), bigFont, white, new RectangleF(pill.Left + 22, pill.Top + 6 * Ds, 90 * Ds, 30 * Ds), left);
-            g.DrawStringAA(DateTime.Now.ToString("ddd, d MMM"), nameFont, gray, new RectangleF(pill.Left + 24, pill.Top + 6 * Ds + 30 * Ds, 170 * Ds, 16 * Ds), left);
+            g.DrawStringAA(DateTime.Now.ToString(AppLanguage.Use24Hour ? "HH:mm" : "h:mm"), bigFont, white, new RectangleF(pill.Left + 20, pill.Top + 10 * Ds, 100 * Ds, 30 * Ds), left);
+            g.DrawStringAA(AppLanguage.FormatDateShortWdMd(DateTime.Now), nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + 40 * Ds, 180 * Ds, 18 * Ds), left);
 
             if (SystemInfo.HasBattery)
-                DrawHeaderBattery(g, pill.Right - 18, pill.Top, SystemInfo.BatteryPercent, SystemInfo.OnAc || SystemInfo.Charging, SystemInfo.Saver, alpha);
+                DrawHeaderBattery(g, pill.Right - 18, pill.Top + 3 * Ds, SystemInfo.BatteryPercent, SystemInfo.OnAc || SystemInfo.Charging, SystemInfo.Saver, alpha);
             else
-                using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
-                    g.DrawStringAA("AC", nameFont, gray, new RectangleF(pill.Right - 70, pill.Top, 48, HeaderH), sf);
+            {
+                string ac = AppLanguage.Text("AC");
+                float pw = Math.Max(42f * Ds, g.MeasureStringAA(ac, nameFont, PointF.Empty, StringFormat.GenericTypographic).Width + 18f * Ds);
+                var badge = new RectangleF(pill.Right - IslandTheme.CardInset - pw, pill.Top + 15 * Ds, pw, 22 * Ds);
+                using (var bp = Continuous(badge, badge.Height / 2f))
+                using (var fb = new SolidBrush(A(Color.FromArgb(20, 255, 255, 255), alpha)))
+                using (var rb = new Pen(A(Color.FromArgb(30, 255, 255, 255), alpha), 1f))
+                {
+                    g.FillPath(fb, bp);
+                    g.DrawPath(rb, bp);
+                }
+                using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawStringAA(ac, nameFont, gray, badge, sf);
+            }
         }
 
         void DrawMediaPeek(Graphics g, RectangleF pill, float y, Brush white, Brush gray, StringFormat left, int alpha)
@@ -1134,7 +1165,7 @@ namespace MacDock
                     wrap.FormatFlags = StringFormatFlags.LineLimit;
                     g.DrawStringAA(wrapped.Sub, wrapped.Font, gray, new RectangleF(tx, ly + th, end - tx, wrapped.Lines * wrapped.Line + 2), wrap);
                 }
-            g.DrawStringAA(n.Time.ToString("h:mm tt"), nameFont, gray, new RectangleF(end - 70 * Ds, wrapped.Lines < 2 ? top : ly, 70 * Ds, wrapped.Lines < 2 ? h : th), right); // beside the title once the message wraps
+            g.DrawStringAA(AppLanguage.FormatTime(n.Time), nameFont, gray, new RectangleF(end - 70 * Ds, wrapped.Lines < 2 ? top : ly, 70 * Ds, wrapped.Lines < 2 ? h : th), right); // beside the title once the message wraps
         }
         float swipeRaw; // wheel travel before the rubber band
         // Rightwards means snooze; with snooze off there is nothing that way, so the row only gives a little.
@@ -1228,11 +1259,33 @@ namespace MacDock
             base.WndProc(ref m);
         }
 
+        // Marks the notification (and same-app unread count) read immediately on the UI thread, then activates the
+        // target app on a background STA thread so clicking a toast or alert never stalls MacDock.
+        internal void OpenNotificationAsync(NotificationInfo n)
+        {
+            if (n == null) return;
+            Feed.Remove(n);
+            Feed.MarkAppRead(n.App, n.AppId);
+            var th = new System.Threading.Thread(() =>
+            {
+                try { ActivateOwner(n); }
+                catch (Exception ex) { Program.Log("notif activate: " + ex.Message); }
+            }) { IsBackground = true };
+            th.SetApartmentState(System.Threading.ApartmentState.STA);
+            th.Start();
+        }
+
         // Brings the app that sent this notification forward (restoring it if minimized), or starts it. False when the
         // sender can't be worked out, so the notification is kept.
         bool ActivateOwner(NotificationInfo n)
         {
+            if (n != null && n.WindowHandle != IntPtr.Zero && NativeMethods.IsWindow(n.WindowHandle) && NativeMethods.IsWindowVisible(n.WindowHandle))
+            {
+                WinUtil.Focus(n.WindowHandle);
+                return true;
+            }
             string id = n == null ? null : n.AppId;
+            if (n != null && TrayIcons.TryWakeRunningApp(id, n.App)) return true;
             if (string.IsNullOrEmpty(id)) return false;
             try
             {
@@ -1376,7 +1429,7 @@ namespace MacDock
                 foreach (RowRect r in rowRects)
                 {
                     if (!r.Rect.Contains(e.Location)) continue;
-                    if (!NotifExpand(r.N) && !QuickLook(r.N) && ActivateOwner(r.N)) Feed.Remove(r.N);
+                    if (!NotifExpand(r.N) && !QuickLook(r.N)) OpenNotificationAsync(r.N);
                     Wake();
                     return;
                 }
@@ -1385,7 +1438,7 @@ namespace MacDock
             switch (mode)
             {
                 case Mode.Notif:
-                    if (current != null && ActivateOwner(current)) Feed.Remove(current);
+                    if (current != null) OpenNotificationAsync(current);
                     mode = Mode.Idle;
                     break;
                 case Mode.Toast:

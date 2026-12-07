@@ -239,7 +239,7 @@ namespace MacDock
                     int days = (there.Date - now.Date).Days;
                     double x = w * (i + 0.5) / 4;
                     Write(cityName[i], Cities[i][0], h * 0.05, x, h * 0.76, 0.5);
-                    Write(cityTime[i], there.ToString(CultureInfo.CurrentCulture.DateTimeFormat.ShortTimePattern.Contains("H") ? "HH:mm" : "h:mm tt", CultureInfo.InvariantCulture) + " · " + (days == 0 ? "Today" : days > 0 ? "Tomorrow" : "Yesterday"), h * 0.032, x, h * 0.83, 0.5);
+                    Write(cityTime[i], AppLanguage.FormatTime(there) + " · " + AppLanguage.Text(days == 0 ? "Today" : days > 0 ? "Tomorrow" : "Yesterday"), h * 0.032, x, h * 0.83, 0.5);
                 }
             }
             else if (name == "float")

@@ -24,7 +24,7 @@ namespace MacDock
                 string[] there = folders.Where(d => Directory.Exists(d) && (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0).ToArray();
                 if (there.Length == 0) return;
                 bool open = Running(running);
-                kinds.Add(new PcJunk { Name = name, Note = open ? "Quit " + running[0] + " first. Skipped while it is open" : note, Folders = there, MinAgeHours = hours, Apps = running, Ai = true });
+                kinds.Add(new PcJunk { Name = name, Note = open ? AppLanguage.Format("Quit {0} first. Skipped while it is open", running[0]) : note, Folders = there, MinAgeHours = hours, Apps = running, Ai = true });
             };
 
             // desktop apps: the app's own web caches, crash reports and logs. Left alone while the app is open.
@@ -35,7 +35,7 @@ namespace MacDock
                 string packages = Path.Combine(local, "Packages");
                 if (app[1] != null && Directory.Exists(packages))
                     roots.AddRange(Directory.GetDirectories(packages, app[1]).Select(p => Path.Combine(p, @"LocalCache\Roaming", app[0])));
-                add(app[0] + " app caches and logs", "Caches, crash reports and logs. Chats and sign-in stay", 24, new[] { app[0] }, roots.SelectMany(r => under(r, web)));
+                add(AppLanguage.Format("{0} app caches and logs", app[0]), "Caches, crash reports and logs. Chats and sign-in stay", 24, new[] { app[0] }, roots.SelectMany(r => under(r, web)));
             }
 
             // command line tools and local models: temporary and log folders only
@@ -47,7 +47,7 @@ namespace MacDock
 
             // installers an updater has already used
             foreach (string app in new[] { "Cursor", "Windsurf", "Antigravity", "Claude", "ChatGPT", "Codex" })
-                add(app + " old installers", "Update downloads older than a week", 168, new[] { app }, new[] { Path.Combine(local, app.ToLowerInvariant() + "-updater") });
+                add(AppLanguage.Format("{0} old installers", app), "Update downloads older than a week", 168, new[] { app }, new[] { Path.Combine(local, app.ToLowerInvariant() + "-updater") });
         }
 
         static bool Running(string[] apps)
@@ -72,7 +72,7 @@ namespace MacDock
         {
             List<PcJunk> ai = junk.Where(j => j.Ai).ToList();
             if (ai.Count == 0) { l.Add(new Item { Title = "No AI app leftovers found" }); return; }
-            l.Add(new Item { Title = "Selected: " + Size_(ai.Where(j => j.Picked).Sum(j => j.Bytes)), Button = "Clean", Run = CleanPicked, Second = "Rescan", Run2 = () => Load_(9, true) });
+            l.Add(new Item { Title = AppLanguage.Format("Selected: {0}", Size_(ai.Where(j => j.Picked).Sum(j => j.Bytes))), Button = "Clean", Run = CleanPicked, Second = "Rescan", Run2 = () => Load_(9, true) });
             l.Add(Head("Deleted for good, not to the Recycle Bin"));
             foreach (PcJunk each in ai)
             {

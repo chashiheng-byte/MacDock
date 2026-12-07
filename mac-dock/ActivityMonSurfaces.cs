@@ -32,7 +32,7 @@ namespace MacDock
                     c.G.FillRectangle(sys, bx, bottom - sh, bw, sh);
                     c.G.FillRectangle(user, bx, bottom - sh - uh, bw, uh);
                 }
-            CardText(c, "Memory " + (int)Math.Round(mem * 100) + "%", nameFont, Secondary, x, r.Top + 68 * s, w, 15 * s);
+            CardText(c, AppLanguage.Format("Memory {0}%", (int)Math.Round(mem * 100)), nameFont, Secondary, x, r.Top + 68 * s, w, 15 * s);
             Bar(c, x, r.Top + 85 * s, w, 5 * s, mem, SysGreen);
         }
     }

@@ -418,7 +418,19 @@ namespace MacDock
             return t.ToString(h24 ? "HH:mm" : "h:mm", CultureInfo.InvariantCulture);
         }
 
-        protected static string Day(DateTime t, string format) { return t.ToString(format, CultureInfo.InvariantCulture); }
+        protected static string Day(DateTime t, string format)
+        {
+            if (!AppLanguage.IsChinese) return t.ToString(format, CultureInfo.InvariantCulture);
+            if (format == "ddd") return AppLanguage.WeekdayShort(t.DayOfWeek);
+            if (format == "dddd") return AppLanguage.WeekdayFull(t.DayOfWeek);
+            if (format == "MMM") return AppLanguage.MonthShort(t);
+            if (format == "MMMM") return AppLanguage.MonthFull(t);
+            if (format == "ddd d MMM" || format == "ddd, d MMM") return AppLanguage.FormatDateShortWdMd(t);
+            if (format == "dddd, d MMMM") return AppLanguage.FormatDateWdMd(t);
+            if (format == "MMMM yyyy") return AppLanguage.FormatDateYm(t);
+            if (format == "d MMMM yyyy" || format == "d MMM yyyy") return AppLanguage.FormatDateYmd(t);
+            return t.ToString(format, AppLanguage.DisplayCulture);
+        }
     }
 
     class StandByMusic : StandByPanel

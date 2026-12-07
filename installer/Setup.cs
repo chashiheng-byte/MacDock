@@ -26,11 +26,12 @@ using Microsoft.Win32;
 // ---------- theme, fonts, drawing helpers ----------
 static class T
 {
-    public static bool Dark; public static float Scale = 1f;
+    public static bool Dark, Zh = true; public static float Scale = 1f;
     public static Color Side, Content, Text, Sub, Line, Accent, AccentDown, Btn, BtnHover, BtnLine, Green, Red;
     public static Bitmap Logo;
-    static FontFamily reg, semi; static PrivateFontCollection pfc;
+    static FontFamily reg, semi, cjk; static PrivateFontCollection pfc;
     static Dictionary<string, Font> cache = new Dictionary<string, Font>();
+    public static string L(string zh, string en) { return Zh ? zh : en; }
     static Color C(int rgb) { return Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
     public static byte[] Read(string name)
     {
@@ -63,6 +64,10 @@ static class T
         catch { }
         if (reg == null) reg = SystemFonts.MessageBoxFont.FontFamily;
         if (semi == null) semi = reg;
+        foreach (string face in new[] { "Microsoft YaHei UI", "Microsoft YaHei", "SimSun" })
+        {
+            try { cjk = new FontFamily(face); break; } catch { }
+        }
         try { byte[] ico = Read("bin/macdock.ico"); if (ico != null) Logo = LargestImage(ico); } catch { }
         if (Logo == null) Logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath).ToBitmap(); // the embedded logo
     }
@@ -81,10 +86,10 @@ static class T
     }
     public static Font F(float px, bool bold)
     {
-        string k = px + (bold ? "b" : "r"); Font f;
+        string k = (Zh && cjk != null ? "c" : "") + px + (bold ? "b" : "r"); Font f;
         if (cache.TryGetValue(k, out f)) return f;
-        FontFamily fam = bold ? semi : reg; FontStyle st = FontStyle.Regular;
-        if (bold && semi == reg && reg.IsStyleAvailable(FontStyle.Bold)) st = FontStyle.Bold;
+        FontFamily fam = (Zh && cjk != null) ? cjk : (bold ? semi : reg); FontStyle st = FontStyle.Regular;
+        if (bold && (fam == cjk || semi == reg) && fam.IsStyleAvailable(FontStyle.Bold)) st = FontStyle.Bold;
         f = new Font(fam, px, st, GraphicsUnit.Pixel); cache[k] = f; return f;
     }
     public static GraphicsPath RR(RectangleF r, float rad)
@@ -149,7 +154,7 @@ class MacAlert : Form
         title = t; msg = m; btns = b; def = d; cancel = c; sc = T.Scale;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent;
-        Text = "MacDock Setup"; AutoScaleMode = AutoScaleMode.None; KeyPreview = true; Opacity = 0;
+        Text = T.L("MacDock 安装程序", "MacDock Setup"); AutoScaleMode = AutoScaleMode.None; KeyPreview = true; Opacity = 0;
         using (var bm = new Bitmap(1, 1)) using (Graphics g = Graphics.FromImage(bm)) lh = Math.Max(150, 56 + T.Measure(g, m, T.F(13, false), lw - 124) + 24 + 30 + 22 + 4);
         ClientSize = new Size((int)(lw * sc), (int)(lh * sc));
         BackColor = T.Content; try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -186,20 +191,36 @@ class MacAlert : Form
 class Wizard : Form
 {
     const float W = 760, H = 520, SideW = 196, FootY = 456;
-    static readonly string[] Steps = { "Introduction", "License", "Destination Select", "Installation Type", "Installation", "Summary" };
-    const string License =
-        "MacDock Software License Agreement\n\n" +
-        "MacDock is free, open-source software published by GadgetCue and the MacDock contributors. By installing or using it you agree to the terms below.\n\n" +
-        "1. Use. You may install and use MacDock on any number of your own computers, free of charge. MacDock installs for your user account only and does not need administrator rights.\n\n" +
-        "2. Source code. The source code is published at github.com/gadgetcue/MacDock. You may study, modify and share it as that repository allows.\n\n" +
-        "3. Third-party material. The Inter font is used under the SIL Open Font License 1.1. App icons belong to their respective authors. Wallpaper photographs are downloaded only when you ask for them and are credited in photos\\CREDITS.txt.\n\n" +
-        "4. Your data. MacDock keeps your settings on your computer. It does not collect personal data, and network features are off unless you turn them on in Settings.\n\n" +
-        "5. No warranty. MacDock is provided \"as is\", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. In no event shall the authors be liable for any claim, damages or other liability arising from the software or its use.\n\n" +
-        "6. Removal. You can remove MacDock at any time from Settings > Apps > Installed apps. Your pins and settings are kept so that a later install picks up where you left off.";
+    static string[] Steps { get { return T.Zh ? new[] { "简介", "许可协议", "目标位置", "安装类型", "正在安装", "摘要" } : new[] { "Introduction", "License", "Destination Select", "Installation Type", "Installation", "Summary" }; } }
+    static string License
+    {
+        get
+        {
+            if (T.Zh)
+                return
+                    "MacDock 软件许可协议\n\n" +
+                    "MacDock 是由 GadgetCue 及 MacDock 贡献者发布的免费开源软件。安装或使用本软件即表示你同意以下条款。\n\n" +
+                    "1. 使用许可。你可以在任意数量的自有电脑上免费安装和使用 MacDock。MacDock 仅针对当前用户帐户安装，无需管理员权限。\n\n" +
+                    "2. 源代码。源代码公开发布于 github.com/gadgetcue/MacDock，你可以依据该仓库许可协议学习、修改和分享源代码。\n\n" +
+                    "3. 第三方素材。Inter 字体依据 SIL Open Font License 1.1 使用；应用图标版权归各自作者所有；墙纸照片仅在你主动请求时下载，并在 photos\\CREDITS.txt 中注明出处。\n\n" +
+                    "4. 你的数据。MacDock 仅在本地保存你的设置，不收集任何个人数据；所有联网功能均默认关闭，除非你在设置中主动开启。\n\n" +
+                    "5. 免责声明。MacDock 按“原样”提供，不附带任何明示或暗示的担保，包括适销性、特定用途适用性及不侵权担保。在任何情况下，作者均不对因本软件或其使用引起的任何索赔、损害或其他责任承担责任。\n\n" +
+                    "6. 卸载。你可以随时在“设置 > 应用 > 安装的应用”中卸载 MacDock。你的固定项和设置将会保留，以便后续重新安装时无缝恢复。";
+            return
+                "MacDock Software License Agreement\n\n" +
+                "MacDock is free, open-source software published by GadgetCue and the MacDock contributors. By installing or using it you agree to the terms below.\n\n" +
+                "1. Use. You may install and use MacDock on any number of your own computers, free of charge. MacDock installs for your user account only and does not need administrator rights.\n\n" +
+                "2. Source code. The source code is published at github.com/gadgetcue/MacDock. You may study, modify and share it as that repository allows.\n\n" +
+                "3. Third-party material. The Inter font is used under the SIL Open Font License 1.1. App icons belong to their respective authors. Wallpaper photographs are downloaded only when you ask for them and are credited in photos\\CREDITS.txt.\n\n" +
+                "4. Your data. MacDock keeps your settings on your computer. It does not collect personal data, and network features are off unless you turn them on in Settings.\n\n" +
+                "5. No warranty. MacDock is provided \"as is\", without warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. In no event shall the authors be liable for any claim, damages or other liability arising from the software or its use.\n\n" +
+                "6. Removal. You can remove MacDock at any time from Settings > Apps > Installed apps. Your pins and settings are kept so that a later install picks up where you left off.";
+        }
+    }
     public int Result = 1;
     readonly bool fake; readonly string dest; readonly float sc; int step, shownStep; float trans = 1f, curY; Bitmap pageBmp;
     float hC, hB, chkAnim, doneAnim, licScroll, licMax, thumbA, progShown; int hover; int pressedBtn;
-    volatile float progTarget; volatile string status = "Preparing installation…"; volatile bool done, failed; volatile string failMsg;
+    volatile float progTarget; volatile string status = T.L("正在准备安装…", "Preparing installation…"); volatile bool done, failed; volatile string failMsg;
     bool installing, autoStart, closingOk; long doneAt; int needMb;
     System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer();
     RectangleF rCont = new RectangleF(W - 128, FootY + 12, 100, 30), rBack = new RectangleF(W - 128 - 94, FootY + 12, 84, 30), rLic = new RectangleF(SideW + 40, 84, W - SideW - 80, 330), rChk = new RectangleF(SideW + 40, 330, 300, 22);
@@ -209,7 +230,7 @@ class Wizard : Form
         this.dest = dest; this.fake = fake; sc = T.Scale; step = shownStep = startStep; curY = startStep;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
-        Text = "Install MacDock"; ClientSize = new Size((int)(W * sc), (int)(H * sc)); BackColor = T.Content; KeyPreview = true;
+        Text = T.L("安装 MacDock", "Install MacDock"); ClientSize = new Size((int)(W * sc), (int)(H * sc)); BackColor = T.Content; KeyPreview = true;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\MacDock")) { object o = k == null ? null : k.GetValue("AutostartChoice"); autoStart = o is int && (int)o == 1; } } catch { }
         chkAnim = autoStart ? 1 : 0;
@@ -223,7 +244,7 @@ class Wizard : Form
     {
         if (closingOk || e.CloseReason != CloseReason.UserClosing) return;
         if (installing) { e.Cancel = true; return; }
-        if (step < 5 && MacAlert.Ask(this, "Quit the installation?", "Are you sure you want to quit the installation of MacDock?", new[] { "Cancel", "Quit" }, 1, 0) != 1) e.Cancel = true;
+        if (step < 5 && MacAlert.Ask(this, T.L("要退出安装吗？", "Quit the installation?"), T.L("确定要退出 MacDock 安装程序吗？", "Are you sure you want to quit the installation of MacDock?"), new[] { T.L("取消", "Cancel"), T.L("退出", "Quit") }, 1, 0) != 1) e.Cancel = true;
     }
 
     // ----- state machine -----
@@ -233,7 +254,7 @@ class Wizard : Form
         pageBmp = null; shownStep = s; step = s; trans = 0f; Invalidate();
     }
     bool BackVisible { get { return step >= 1 && step <= 3; } }
-    string ContText { get { return step == 3 ? "Install" : step == 5 ? "Close" : "Continue"; } }
+    string ContText { get { return step == 3 ? T.L("安装", "Install") : step == 5 ? T.L("关闭", "Close") : T.L("继续", "Continue"); } }
     bool ContEnabled { get { return step != 4; } }
     void DoContinue()
     {
@@ -242,9 +263,10 @@ class Wizard : Form
         {
             case 0: GoTo(1); break;
             case 1:
-                int r = MacAlert.Ask(this, "Software License Agreement",
-                    "To continue installing the software you must agree to the terms of the software license agreement.\n\nClick Agree to continue or click Disagree to cancel the installation and quit the Installer.",
-                    new[] { "Disagree", "Read License", "Agree" }, 2, 1);
+                int r = MacAlert.Ask(this, T.L("软件许可协议", "Software License Agreement"),
+                    T.L("要继续安装此软件，你必须同意软件许可协议的条款。\n\n点击“同意”以继续，或点击“不同意”以取消安装并退出安装程序。",
+                        "To continue installing the software you must agree to the terms of the software license agreement.\n\nClick Agree to continue or click Disagree to cancel the installation and quit the Installer."),
+                    new[] { T.L("不同意", "Disagree"), T.L("阅读许可", "Read License"), T.L("同意", "Agree") }, 2, 1);
                 if (r == 2) GoTo(2); else if (r == 0) Close(); break;
             case 2: GoTo(3); break;
             case 3: StartInstall(); break;
@@ -258,7 +280,7 @@ class Wizard : Form
         var th = new Thread(delegate ()
         {
             string err;
-            if (fake) { err = null; for (int i = 1; i <= 60; i++) { progTarget = i / 60f; status = i < 10 ? "Preparing installation…" : i < 50 ? "Writing files…" : "Running install scripts…"; Thread.Sleep(50); } }
+            if (fake) { err = null; for (int i = 1; i <= 60; i++) { progTarget = i / 60f; status = i < 10 ? T.L("正在准备安装…", "Preparing installation…") : i < 50 ? T.L("正在写入文件…", "Writing files…") : T.L("正在运行安装脚本…", "Running install scripts…"); Thread.Sleep(50); } }
             else err = Setup.Install(auto, false, delegate (float p, string s) { progTarget = p; status = s; });
             if (err != null) { failed = true; failMsg = err; Result = 2; } else Result = 0;
             progTarget = 1; done = true;
@@ -306,7 +328,7 @@ class Wizard : Form
             }
         }
         // footer
-        if (BackVisible) Button(g, rBack, "Go Back", false, hB, true);
+        if (BackVisible) Button(g, rBack, T.L("返回", "Go Back"), false, hB, true);
         Button(g, rCont, ContText, true, hC, ContEnabled);
     }
     void DrawSide(Graphics g)
@@ -327,15 +349,15 @@ class Wizard : Form
     {
         switch (step)
         {
-            case 0: return "Welcome to the MacDock Installer";
-            case 1: return "Software License Agreement";
-            case 2: return "Select a Destination";
-            case 3: return "Standard Install on “" + DiskName() + "”";
-            case 4: return failed ? "The installation failed." : "Installing MacDock";
-            default: return failed ? "The installation failed." : "The installation was successful.";
+            case 0: return T.L("欢迎使用 MacDock 安装程序", "Welcome to the MacDock Installer");
+            case 1: return T.L("软件许可协议", "Software License Agreement");
+            case 2: return T.L("选择目标位置", "Select a Destination");
+            case 3: return T.L("在“" + DiskName() + "”上进行标准安装", "Standard Install on “" + DiskName() + "”");
+            case 4: return failed ? T.L("安装失败。", "The installation failed.") : T.L("正在安装 MacDock", "Installing MacDock");
+            default: return failed ? T.L("安装失败。", "The installation failed.") : T.L("安装成功。", "The installation was successful.");
         }
     }
-    string DiskName() { string r = Path.GetPathRoot(dest); return "Local Disk (" + (string.IsNullOrEmpty(r) ? "C:" : r.Substring(0, 2)) + ")"; }
+    string DiskName() { string r = Path.GetPathRoot(dest); return T.L("本地磁盘 (", "Local Disk (") + (string.IsNullOrEmpty(r) ? "C:" : r.Substring(0, 2)) + ")"; }
     void DrawPage(Graphics g, int s)
     {
         float x = SideW + 40, w = W - SideW - 80, y;
@@ -344,19 +366,21 @@ class Wizard : Form
         switch (s)
         {
             case 0:
-                y = T.Para(g, "You will be guided through the steps necessary to install MacDock, a macOS-style dock, menu bar and Dynamic Island for Windows 11.", body, T.Text, x, 90, w, 14);
-                string[] pts = { "A dock with magnification, genie minimize, stacks and a Trash", "Menu bar, Control Center, Notification Center and Dynamic Island", "Launchpad, Mission Control, Spotlight and Stage Manager", "Quick Look, Notes, Calculator, Reminders and Calendar apps" };
+                y = T.Para(g, T.L("本向导将引导你完成安装 MacDock 所需的步骤，为 Windows 11 带来 macOS 风格的程序坞、菜单栏与灵动岛。", "You will be guided through the steps necessary to install MacDock, a macOS-style dock, menu bar and Dynamic Island for Windows 11."), body, T.Text, x, 90, w, 14);
+                string[] pts = T.Zh
+                    ? new[] { "支持放大效果、神奇效果最小化、文件夹堆栈和回收站的程序坞", "顶部菜单栏、控制中心、通知中心与灵动岛", "启动台、调度中心、聚焦搜索（Spotlight）与台前调度", "快速查看、备忘录、计算器、提醒事项与日历等内置应用" }
+                    : new[] { "A dock with magnification, genie minimize, stacks and a Trash", "Menu bar, Control Center, Notification Center and Dynamic Island", "Launchpad, Mission Control, Spotlight and Stage Manager", "Quick Look, Notes, Calculator, Reminders and Calendar apps" };
                 foreach (string p in pts)
                 {
                     using (var b = new SolidBrush(T.Sub)) g.FillEllipse(b, x + 2, y + 7, 4.5f, 4.5f);
                     y = T.Para(g, p, body, T.Text, x + 18, y, w - 18, 6);
                 }
-                T.Para(g, "MacDock installs for your user account only. No administrator password is needed. Click Continue to begin.", body, T.Sub, x, y + 10, w, 0);
+                T.Para(g, T.L("MacDock 仅针对当前用户帐户安装，无需管理员密码。点击“继续”开始安装。", "MacDock installs for your user account only. No administrator password is needed. Click Continue to begin."), body, T.Sub, x, y + 10, w, 0);
                 break;
             case 1:
                 DrawLicense(g); break;
             case 2:
-                y = T.Para(g, "Select the disk where you would like to install the MacDock software.", body, T.Text, x, 90, w, 0);
+                y = T.Para(g, T.L("选择要安装 MacDock 软件的磁盘。", "Select the disk where you would like to install the MacDock software."), body, T.Text, x, 90, w, 0);
                 var tile = new RectangleF(x + w / 2 - 80, 140, 160, 128);
                 T.Fill(g, tile, 10, Color.FromArgb(T.Dark ? 60 : 34, T.Accent)); T.Stroke(g, tile, 10, Color.FromArgb(150, T.Accent), 1.5f);
                 var disk = new RectangleF(tile.X + 40, tile.Y + 16, 80, 54);
@@ -364,24 +388,24 @@ class Wizard : Form
                 using (var pp = T.RR(disk, 9)) g.FillPath(br, pp);
                 T.Fill(g, new RectangleF(disk.X + 8, disk.Bottom - 14, 38, 3), 1.5f, Color.FromArgb(120, 0, 0, 0)); using (var b = new SolidBrush(T.Green)) g.FillEllipse(b, disk.Right - 16, disk.Bottom - 15, 6, 6);
                 T.Txt(g, DiskName(), T.F(13, true), T.Text, new RectangleF(tile.X, tile.Y + 78, tile.Width, 20), StringAlignment.Center, StringAlignment.Center);
-                T.Txt(g, "Install for me only", T.F(12, false), T.Sub, new RectangleF(tile.X, tile.Y + 98, tile.Width, 18), StringAlignment.Center, StringAlignment.Center);
-                y = T.Para(g, "Installing this software requires about " + needMb + " MB of space.", body, T.Text, x, 296, w, 10);
-                y = T.Para(g, "You have chosen to install this software for your user account only. It will be installed in:", body, T.Text, x, y, w, 6);
+                T.Txt(g, T.L("仅为我安装", "Install for me only"), T.F(12, false), T.Sub, new RectangleF(tile.X, tile.Y + 98, tile.Width, 18), StringAlignment.Center, StringAlignment.Center);
+                y = T.Para(g, T.L("安装此软件大约需要 " + needMb + " MB 磁盘空间。", "Installing this software requires about " + needMb + " MB of space."), body, T.Text, x, 296, w, 10);
+                y = T.Para(g, T.L("你已选择仅为当前用户帐户安装此软件，安装路径如下：", "You have chosen to install this software for your user account only. It will be installed in:"), body, T.Text, x, y, w, 6);
                 T.Para(g, dest, body, T.Sub, x, y, w, 0);
                 break;
             case 3:
-                y = T.Para(g, "This will take about " + needMb + " MB of space on your computer.", body, T.Text, x, 90, w, 10);
-                y = T.Para(g, "Click Install to perform a standard installation of this software for your user account on the disk “" + DiskName() + "”.", body, T.Text, x, y, w, 18);
-                T.Txt(g, "Install location", T.F(12, true), T.Sub, new RectangleF(x, y, w, 18), StringAlignment.Near, StringAlignment.Center);
+                y = T.Para(g, T.L("这将占用电脑上约 " + needMb + " MB 磁盘空间。", "This will take about " + needMb + " MB of space on your computer."), body, T.Text, x, 90, w, 10);
+                y = T.Para(g, T.L("点击“安装”，在磁盘“" + DiskName() + "”上为当前用户帐户执行标准安装。", "Click Install to perform a standard installation of this software for your user account on the disk “" + DiskName() + "”."), body, T.Text, x, y, w, 18);
+                T.Txt(g, T.L("安装位置", "Install location"), T.F(12, true), T.Sub, new RectangleF(x, y, w, 18), StringAlignment.Near, StringAlignment.Center);
                 var fr = new RectangleF(x, y + 22, w, 30); T.Fill(g, fr, 7, T.Dark ? Color.FromArgb(44, 44, 48) : Color.FromArgb(243, 243, 246));
                 T.Txt(g, "  " + dest, T.F(12, false), T.Text, fr, StringAlignment.Near, StringAlignment.Center);
-                float oy = y + 70; T.Txt(g, "Options", T.F(12, true), T.Sub, new RectangleF(x, oy, w, 18), StringAlignment.Near, StringAlignment.Center);
-                rChk = new RectangleF(x, oy + 26, 340, 22); DrawCheck(g, rChk, "Start MacDock when I sign in");
-                T.Para(g, "You can change this later in MacDock Settings.", T.F(12, false), T.Sub, x + 26, oy + 50, w - 26, 0);
+                float oy = y + 70; T.Txt(g, T.L("选项", "Options"), T.F(12, true), T.Sub, new RectangleF(x, oy, w, 18), StringAlignment.Near, StringAlignment.Center);
+                rChk = new RectangleF(x, oy + 26, 340, 22); DrawCheck(g, rChk, T.L("登录时启动 MacDock", "Start MacDock when I sign in"));
+                T.Para(g, T.L("稍后可在 MacDock 设置中更改此选项。", "You can change this later in MacDock Settings."), T.F(12, false), T.Sub, x + 26, oy + 50, w - 26, 0);
                 break;
             case 4:
                 float by = 170;
-                T.Txt(g, failed ? "Installation failed" : status, body, T.Text, new RectangleF(x, by - 30, w - 60, 20), StringAlignment.Near, StringAlignment.Center);
+                T.Txt(g, failed ? T.L("安装失败", "Installation failed") : status, body, T.Text, new RectangleF(x, by - 30, w - 60, 20), StringAlignment.Near, StringAlignment.Center);
                 var track = new RectangleF(x, by, w, 8); T.Fill(g, track, 4, T.Dark ? Color.FromArgb(64, 64, 68) : Color.FromArgb(226, 226, 230));
                 float fw = Math.Max(8, w * Math.Min(1f, progShown));
                 var fill = new RectangleF(x, by, fw, 8);
@@ -393,7 +417,7 @@ class Wizard : Form
                     g.Clip = oc;
                 }
                 T.Txt(g, (int)(Math.Min(1f, progShown) * 100) + "%", T.F(12, false), T.Sub, new RectangleF(x + w - 60, by - 30, 60, 20), StringAlignment.Far, StringAlignment.Center);
-                T.Para(g, "Please wait while MacDock is installed. Your settings and pins are not changed.", T.F(12, false), T.Sub, x, by + 30, w, 0);
+                T.Para(g, T.L("正在安装 MacDock，请稍候。你原有的设置和固定项不会被更改。", "Please wait while MacDock is installed. Your settings and pins are not changed."), T.F(12, false), T.Sub, x, by + 30, w, 0);
                 break;
             case 5:
                 float cx = x + w / 2, cyy = 150, k = T.Ease(doneAnim); float rr = 42 * (0.6f + 0.4f * Math.Min(1.15f, k * 1.12f));
@@ -410,7 +434,8 @@ class Wizard : Form
                         else { float u = (d - l1) / l2; g.DrawLine(pen, a, m); g.DrawLine(pen, m, new PointF(m.X + (z.X - m.X) * u, m.Y + (z.Y - m.Y) * u)); }
                     }
                 }
-                string msg = failed ? failMsg : "MacDock is installed and running.\n" + (autoStart ? "It starts when you sign in. You can change this in MacDock Settings." : "Open MacDock Settings to change how it starts.");
+                string msg = failed ? failMsg : T.L("MacDock 已安装并正在运行。\n" + (autoStart ? "它将在你登录时自动启动，你也可以在 MacDock 设置中更改。" : "可在 MacDock 设置中更改启动方式。"),
+                    "MacDock is installed and running.\n" + (autoStart ? "It starts when you sign in. You can change this in MacDock Settings." : "Open MacDock Settings to change how it starts."));
                 using (var b = new SolidBrush(T.Text)) using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center })
                     g.DrawString(msg, body, b, new RectangleF(x, 224, w, 120), sf);
                 break;
@@ -594,15 +619,15 @@ static class Setup
         if (rep == null) rep = delegate { };
         try
         {
-            rep(0.02f, "Preparing installation…");
+            rep(0.02f, T.L("正在准备安装…", "Preparing installation…"));
             foreach (var p in Process.GetProcessesByName("MacDock")) { try { p.Kill(); p.WaitForExit(3000); } catch { } }
             DeleteGuardTask(); // older versions' 5-minute task: replaced by the one sign-in entry below
             Directory.CreateDirectory(dest);
             logFile = Path.Combine(dest, "install.log"); Log("install " + Assembly.GetExecutingAssembly().GetName().Version + " to " + dest + " (per-user, no admin)");
-            rep(0.06f, "Writing files…");
-            Extract(dest, delegate (float f) { rep(0.06f + f * 0.84f, "Writing files…"); });
+            rep(0.06f, T.L("正在写入文件…", "Writing files…"));
+            Extract(dest, delegate (float f) { rep(0.06f + f * 0.84f, T.L("正在写入文件…", "Writing files…")); });
             Log("extracted payload to " + dest);
-            rep(0.92f, "Running install scripts…");
+            rep(0.92f, T.L("正在运行安装脚本…", "Running install scripts…"));
             string exe = Path.Combine(dest, "bin", "MacDock.exe");
             File.Copy(Assembly.GetExecutingAssembly().Location, Path.Combine(dest, "Setup.exe"), true);
             Log("copied Setup.exe (the uninstaller)");
@@ -632,19 +657,20 @@ static class Setup
                 k.SetValue("AutostartChoice", auto ? 1 : 0, RegistryValueKind.DWord);
             }
             Log("start at sign-in: " + (auto ? "on" : "off"));
-            rep(0.98f, "Starting MacDock…");
+            rep(0.98f, T.L("正在启动 MacDock…", "Starting MacDock…"));
             Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe) });
             Log("install complete");
-            rep(1f, "The installation is complete.");
+            rep(1f, T.L("安装已完成。", "The installation is complete."));
             return null;
         }
-        catch (Exception ex) { return "The installation could not be completed: " + ex.Message; }
+        catch (Exception ex) { return T.L("无法完成安装：", "The installation could not be completed: ") + ex.Message; }
     }
 
     [STAThread]
     static int Main(string[] args)
     {
         string dest = Dest();
+        T.Zh = Array.IndexOf(args, "/en") < 0;
         bool silent = Array.IndexOf(args, "/S") >= 0;
         // "/extract <folder>": only unpacks the files there (no registry, task, shortcut or launch).
         if (args.Length == 2 && args[0] == "/extract") { Extract(Path.GetFullPath(args[1]), null); return 0; }
@@ -664,7 +690,7 @@ static class Setup
             string self = Assembly.GetExecutingAssembly().Location;
             if (Array.IndexOf(args, "/final") < 0)
             {
-                if (!silent && MacAlert.Ask(null, "Remove MacDock?", "Your pins and settings in %APPDATA%\\MacDock and downloaded Siri models in %LOCALAPPDATA%\\MacDockModels are kept.", new[] { "Cancel", "Remove" }, 1, 0) != 1) return 1;
+                if (!silent && MacAlert.Ask(null, T.L("移除 MacDock？", "Remove MacDock?"), T.L("你在 %APPDATA%\\MacDock 中的固定项和设置，以及 %LOCALAPPDATA%\\MacDockModels 中已下载的 Siri 模型都会保留。", "Your pins and settings in %APPDATA%\\MacDock and downloaded Siri models in %LOCALAPPDATA%\\MacDockModels are kept."), new[] { T.L("取消", "Cancel"), T.L("移除", "Remove") }, 1, 0) != 1) return 1;
                 // Run the removal from a temp copy so the install folder (and this exe) can be deleted normally: no cmd/timeout self-delete trick.
                 string tmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
                 File.Copy(self, tmp, true);
@@ -674,8 +700,8 @@ static class Setup
             string ex = Path.Combine(dest, "bin", "MacDock.exe");
             try { if (File.Exists(ex)) Process.Start(ex, "/restore").WaitForExit(5000); } catch { } // brings the Windows taskbar back
             foreach (var p in Process.GetProcessesByName("MacDock")) { try { p.Kill(); p.WaitForExit(3000); } catch { } }
-            if (!KeepModels(dest)) { MacAlert.Ask(null, "MacDock was not removed", "The downloaded Siri models could not be moved out of " + dest + ". Close programs using them and try again.", new[] { "OK" }, 0, 0); return 2; }
-            if (!KeepUserData(dest)) { MacAlert.Ask(null, "MacDock was not removed", "Your files in " + dest + " could not be copied out. Close programs using them and try again.", new[] { "OK" }, 0, 0); return 2; }
+            if (!KeepModels(dest)) { MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法将已下载的 Siri 模型移出 " + dest + "。请关闭正在使用它们的程序后重试。", "The downloaded Siri models could not be moved out of " + dest + ". Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0); return 2; }
+            if (!KeepUserData(dest)) { MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法复制你在 " + dest + " 中的文件。请关闭正在使用它们的程序后重试。", "Your files in " + dest + " could not be copied out. Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0); return 2; }
             DeleteGuardTask();
             try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) k.DeleteValue("MacDock", false); } catch { }
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\MacDock", false); } catch { }
@@ -688,7 +714,7 @@ static class Setup
         // A developer "live" install (flat layout, deployed by mac-dock\bi.ps1) must stay the only copy.
         if (File.Exists(Path.Combine(dest, "MacDock.exe")))
         {
-            if (!silent) MacAlert.Ask(null, "MacDock is already installed", "A developer install already exists in " + dest + ". Update it with mac-dock\\bi.ps1 instead.", new[] { "OK" }, 0, 0);
+            if (!silent) MacAlert.Ask(null, T.L("MacDock 已安装", "MacDock is already installed"), T.L(dest + " 中已存在开发版安装。请改用 mac-dock\\bi.ps1 进行更新。", "A developer install already exists in " + dest + ". Update it with mac-dock\\bi.ps1 instead."), new[] { T.L("好", "OK") }, 0, 0);
             return 1;
         }
         if (silent) return Install(false, true, null) == null ? 0 : 2;

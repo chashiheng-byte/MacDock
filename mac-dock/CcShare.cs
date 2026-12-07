@@ -181,8 +181,8 @@ namespace MacDock
             y += Sx(8);
             DrawQr(g, new Rectangle(x + (w - Sx(188)) / 2, y, Sx(188), Sx(188)));
             y += Sx(198);
-            MediaText(g, "Code " + server.Code, semibold, fg, line(22), StringAlignment.Center);
-            MediaText(g, "or open " + server.Address, small, dim, line(18), StringAlignment.Center);
+            MediaText(g, AppLanguage.Format("Code {0}", server.Code), semibold, fg, line(22), StringAlignment.Center);
+            MediaText(g, AppLanguage.Format("or open {0}", server.Address), small, dim, line(18), StringAlignment.Center);
             y += Sx(8);
             MediaText(g, server.Headline, body, fg, line(20), StringAlignment.Center);
             MediaText(g, server.Note, small, dim, line(18), StringAlignment.Center);

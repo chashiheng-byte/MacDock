@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
 
@@ -501,14 +502,34 @@ namespace MacDock
             for (int i = 0; i < chipRects.Count; i++)
             {
                 Rectangle r = ChipScreen(i);
-                bool on = Categories[i] == category;
-                using (var cp = Layered.RoundedRect(r, panelStyle ? Px(9) : 17))
-                using (var fill = new SolidBrush(on ? Color.FromArgb(235, 255, 255, 255) : Color.FromArgb(i == chipHover ? 58 : 34, 255, 255, 255)))
-                using (var rim = new Pen(Color.FromArgb(on ? 0 : 40, 255, 255, 255)))
-                using (var text = new SolidBrush(on ? Color.FromArgb(255, 20, 22, 30) : Color.FromArgb(235, 255, 255, 255)))
+                bool on = Categories[i] == category || (panelStyle && category == "All" && Categories[i] == AllAppsCategory);
+                bool hot = i == chipHover;
+                float rad = r.Height / 2f;
+                Color bg = on
+                    ? Color.FromArgb(255, 10, 132, 255)
+                    : (LightPanel
+                        ? Color.FromArgb(hot ? 30 : 15, 20, 26, 40)
+                        : Color.FromArgb(hot ? 46 : 22, 255, 255, 255));
+                Color fg = on
+                    ? Color.White
+                    : (LightPanel
+                        ? Color.FromArgb(hot ? 245 : 195, 30, 34, 48)
+                        : Color.FromArgb(hot ? 250 : 210, 244, 246, 255));
+                using (var cp = Layered.RoundedRect(r, rad))
+                using (var fill = new SolidBrush(bg))
+                using (var text = new SolidBrush(fg))
                 {
                     g.FillPath(fill, cp);
-                    if (!on && !GlassRim.Around(g, r, panelStyle ? Px(9) : 17)) g.DrawPath(rim, cp);
+                    if (on)
+                    {
+                        using (var sheen = new LinearGradientBrush(r, Color.FromArgb(38, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), LinearGradientMode.Vertical))
+                            g.FillPath(sheen, cp);
+                    }
+                    else if (!LightPanel)
+                    {
+                        using (var rim = new Pen(Color.FromArgb(hot ? 48 : 26, 255, 255, 255), 1f))
+                            g.DrawPath(rim, cp);
+                    }
                     g.DrawStringAA(Categories[i], ChipFont, text, r, Typography.Format(StringAlignment.Center));
                 }
             }

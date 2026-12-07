@@ -216,12 +216,13 @@ namespace MacDock
             {
                 y = top + extra / 2;
                 if (logo != null) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; int ls = I(96 * u); g.DrawImage(logo, (W - ls) / 2, y, ls, ls); y += ls + I(16 * u); }
+                string p0 = AppLanguage.Text(p[0]), p1 = AppLanguage.Text(p[1]), p2 = AppLanguage.Text(p[2]);
                 int hh = TH(p[0], title, W - I(48 * u), CC);
-                TextRenderer.DrawText(g, AppLanguage.Text(p[0]), Typography.FontFor(title, p[0]), new Rectangle(I(24 * u), y, W - I(48 * u), hh), SetUi.Text, CC); y += hh + I(14 * u);
+                TextRenderer.DrawText(g, p0, Typography.FontFor(title, p0), new Rectangle(I(24 * u), y, W - I(48 * u), hh), SetUi.Text, CC); y += hh + I(14 * u);
                 hh = TH(p[1], body, W - I(120 * u), CC);
-                TextRenderer.DrawText(g, AppLanguage.Text(p[1]), Typography.FontFor(body, p[1]), new Rectangle(I(60 * u), y, W - I(120 * u), hh), SetUi.Text, CC); y += hh + I(8 * u);
+                TextRenderer.DrawText(g, p1, Typography.FontFor(body, p1), new Rectangle(I(60 * u), y, W - I(120 * u), hh), SetUi.Text, CC); y += hh + I(8 * u);
                 hh = TH(p[2], body, W - I(120 * u), CC);
-                TextRenderer.DrawText(g, AppLanguage.Text(p[2]), Typography.FontFor(body, p[2]), new Rectangle(I(60 * u), y, W - I(120 * u), hh), SetUi.Dim, CC);
+                TextRenderer.DrawText(g, p2, Typography.FontFor(body, p2), new Rectangle(I(60 * u), y, W - I(120 * u), hh), SetUi.Dim, CC);
             }
             else
             {
@@ -229,8 +230,9 @@ namespace MacDock
                 int grow = n > 0 ? Math.Min(extra / 2 / n, I(40 * u)) : 0; // stretch cards a little, centre the rest
                 int used = nat + grow * n;
                 y = top + Math.Max(0, (avail - used) / 2);
+                string p0 = AppLanguage.Text(p[0]);
                 int hh = TH(p[0], title, W - I(48 * u), CC);
-                TextRenderer.DrawText(g, AppLanguage.Text(p[0]), Typography.FontFor(title, p[0]), new Rectangle(I(24 * u), y, W - I(48 * u), hh), SetUi.Text, CC); y += hh + I(16 * u);
+                TextRenderer.DrawText(g, p0, Typography.FontFor(title, p0), new Rectangle(I(24 * u), y, W - I(48 * u), hh), SetUi.Text, CC); y += hh + I(16 * u);
                 int pad = I(32 * u);
                 for (int i = 1; i < p.Length; i++)
                 {
@@ -247,8 +249,9 @@ namespace MacDock
                     int ty = card.Y + (cardHt - (h1 + I(4 * u) + h2)) / 2;
                     int dot = I(10 * u);
                     using (var b = new SolidBrush(SetUi.Accent)) g.FillEllipse(b, card.X + I(14 * u), ty + (h1 - dot) / 2, dot, dot);
-                    TextRenderer.DrawText(g, AppLanguage.Text(kv[0]), Typography.FontFor(head, kv[0]), new Rectangle(tx, ty, tw, h1), SetUi.Text, LF);
-                    TextRenderer.DrawText(g, AppLanguage.Text(kv[1]), Typography.FontFor(small, kv[1]), new Rectangle(tx, ty + h1 + I(4 * u), tw, h2), SetUi.Dim, LF);
+                    string k0 = AppLanguage.Text(kv[0]), k1 = AppLanguage.Text(kv[1]);
+                    TextRenderer.DrawText(g, k0, Typography.FontFor(head, k0), new Rectangle(tx, ty, tw, h1), SetUi.Text, LF);
+                    TextRenderer.DrawText(g, k1, Typography.FontFor(small, k1), new Rectangle(tx, ty + h1 + I(4 * u), tw, h2), SetUi.Dim, LF);
                     y += cardHt + I(8 * u);
                 }
             }
@@ -267,7 +270,8 @@ namespace MacDock
                 int tot = 0; int[] ws = new int[L.Length]; int sp = I(22 * s);
                 for (int i = 0; i < L.Length; i++) { ws[i] = TextRenderer.MeasureText(L[i][0], sf).Width; tot += ws[i] + (i > 0 ? sp : 0); }
                 int x = (W - tot) / 2;
-                TextRenderer.DrawText(g, AppLanguage.Text("Follow us"), sf, new Rectangle(m, cy + I(24 * s), W - 2 * m, lh), SetUi.Dim, CC);
+                string follow = AppLanguage.Text("Follow us");
+                TextRenderer.DrawText(g, follow, Typography.FontFor(sf, follow), new Rectangle(m, cy + I(24 * s), W - 2 * m, lh), SetUi.Dim, CC);
                 for (int i = 0; i < L.Length; i++)
                 {
                     Rectangle r = new Rectangle(x, cy + I(48 * s), ws[i], lh);

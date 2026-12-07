@@ -204,7 +204,7 @@ namespace MacDock
         public static void Ask(WifiNetwork n, string error)
         {
             if (open != null && !open.IsDisposed) open.Close();
-            open = MacSheet.Password("Password for \"" + n.Name + "\"", "Join", error, key => Wifi.Connect(n, key));
+            open = MacSheet.Password(AppLanguage.Format("Password for \"{0}\"", n.Name), "Join", error, key => Wifi.Connect(n, key));
         }
     }
 }

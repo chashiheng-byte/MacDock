@@ -103,22 +103,6 @@ namespace MacDock
             foreground = (h, ev, w, o, c, t, ms) => { try { SettleAll(); } catch (Exception ex) { Program.Log(ex); } };
             SetWinEventHook(3, 3, IntPtr.Zero, foreground, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND, out of context
             Program.Log("Desktop widgets: " + file.Widgets.Count + " shown");
-            var warm = new System.Windows.Forms.Timer { Interval = 4000 };
-            warm.Tick += (s, e) =>
-            {
-                if (PopAnim.Busy) return; // not under a running animation: next time round
-                warm.Dispose();
-                try
-                {
-                    var cost = System.Diagnostics.Stopwatch.StartNew();
-                    FanGpu.Warm(3);
-                    DeskGallery.Warm();
-                    DeskDim.Warm();
-                    Program.Log("Desktop widgets: gallery and stack editor warmed in " + cost.ElapsedMilliseconds + " ms");
-                }
-                catch (Exception ex) { Program.Log("Desktop widgets warm-up: " + ex.Message); }
-            };
-            warm.Start();
         }
 
         static void Load()

@@ -87,7 +87,7 @@ namespace MacDock
 
         RemindersApp() : base(Target)
         {
-            Text = "Reminders";
+            Text = AppLanguage.Text("Reminders");
             AutoScaleMode = AutoScaleMode.None;
             MinimumSize = new Size(P(680), P(440));
             Size = new Size(P(840), P(600));
@@ -334,7 +334,7 @@ namespace MacDock
                 foreach (string name in tags)
                 {
                     string tag = name;
-                    int wide = Math.Min(Side - P(24), TextRenderer.MeasureText(tag, Typography.Secondary()).Width + P(16));
+                    int wide = Math.Min(Side - P(24), SetText.MeasureText(tag, Typography.Secondary(), new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + P(16));
                     if (tx + wide > Side - P(8)) { tx = P(12); y += P(32); }
                     var r = new Rectangle(tx, y, wide, P(28));
                     Pill(g, r, view == tag ? Accent : Wash(16, 26), P(14));
@@ -381,11 +381,11 @@ namespace MacDock
                 IslandNote n = item;
                 if (view == "Scheduled" && q.Length == 0)
                 {
-                    string day = n.Due.Date < DateTime.Today ? "Past Due" : n.Due.Date == DateTime.Today ? "Today" : n.Due.Date == DateTime.Today.AddDays(1) ? "Tomorrow" : n.Due.ToString("ddd d MMM");
+                    string day = n.Due.Date < DateTime.Today ? "Past Due" : n.Due.Date == DateTime.Today ? "Today" : n.Due.Date == DateTime.Today.AddDays(1) ? "Tomorrow" : AppLanguage.FormatDateShortWdMd(n.Due);
                     if (day != group) { group = day; Say(g, day, Typography.Heading(), soft, new Rectangle(x, y, w - x - P(16), P(26))); y += P(28); }
                 }
                 bool timed = n.Due != DateTime.MinValue;
-                string under = string.Join("  ·  ", new[] { timed ? n.When : "", n.Repeat > 0 ? "↻ " + repeats[Math.Min(4, n.Repeat)] : "", n.Notes }.Where(t => !string.IsNullOrEmpty(t)).ToArray());
+                string under = string.Join("  ·  ", new[] { timed ? n.When : "", n.Repeat > 0 ? "↻ " + AppLanguage.Text(repeats[Math.Min(4, n.Repeat)]) : "", n.Notes }.Where(t => !string.IsNullOrEmpty(t)).ToArray());
                 int rh = under.Length > 0 ? P(48) : P(34);
                 var r = new Rectangle(Side + P(8), y, w - Side - P(16), rh);
                 string id = "r" + n.GetHashCode();

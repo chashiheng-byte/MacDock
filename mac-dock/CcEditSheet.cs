@@ -21,7 +21,7 @@ namespace MacDock
 
         public CcSheetWindow() : base(Target)
         {
-            Text = "Edit Controls";
+            Text = AppLanguage.Text("Edit Controls");
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
             StartPosition = FormStartPosition.Manual;
             BackColor = Dark_;

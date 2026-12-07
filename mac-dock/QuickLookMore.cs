@@ -181,7 +181,7 @@ namespace MacDock
             using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var zip = new ZipArchive(f, ZipArchiveMode.Read))
             {
-                s.AppendLine(zip.Entries.Count + " items, " + SizeText(zip.Entries.Sum(e => (double)e.Length)) + " unpacked").AppendLine();
+                s.AppendLine(AppLanguage.Format("{0} items, {1} unpacked", zip.Entries.Count, SizeText(zip.Entries.Sum(e => (double)e.Length)))).AppendLine();
                 foreach (ZipArchiveEntry e in zip.Entries.Take(2000))
                     s.AppendLine(e.FullName + (e.FullName.EndsWith("/") ? "" : "    " + SizeText(e.Length)));
                 if (zip.Entries.Count > 2000) s.AppendLine("…");
@@ -220,7 +220,7 @@ namespace MacDock
                 if (++n >= 1000) { s.AppendLine("…"); break; }
             }
             string list = s.ToString();
-            ShowText("Calculating size…\n\n" + list);
+            ShowText(AppLanguage.Text("Calculating size…") + "\n\n" + list);
             var worker = new Thread(() =>
             {
                 double total = 0; int files = 0;
@@ -239,7 +239,7 @@ namespace MacDock
                     }
                     catch (Exception) { } // a folder we may not read is left out
                 }
-                string head = (todo.Count > 0 ? "More than " : "") + SizeText(total) + " in " + files + " files";
+                string head = AppLanguage.Format(todo.Count > 0 ? "More than {0} in {1} files" : "{0} in {1} files", SizeText(total), files);
                 Post(() => { if (text != null) { text.Text = Windows(head + "\n\n" + list); text.Select(0, 0); } }, null);
             }) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
             worker.Start();

@@ -58,7 +58,7 @@ namespace MacDock
             int n = chips.Count;
             float gap = 6 * s, left = r.Left + 18, x = r.Right - 18, room = x - left - gap * (n - 1), text = 0;
             var w = new float[n];
-            for (int i = 0; i < n; i++) text += w[i] = g.MeasureString(chips[i].Item1, nameFont, PointF.Empty, StringFormat.GenericTypographic).Width;
+            for (int i = 0; i < n; i++) text += w[i] = g.MeasureStringAA(chips[i].Item1, nameFont, PointF.Empty, StringFormat.GenericTypographic).Width;
             float pad = (room - text) / n;
             for (int i = n - 1; i >= 0; i--)
             {

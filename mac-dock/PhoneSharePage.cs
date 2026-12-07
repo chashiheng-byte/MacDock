@@ -101,9 +101,26 @@ if(!busy&&!on&&t.n!=seen)location.reload();
 setTimeout(poll,on||busy?500:2000)}).catch(function(){what.textContent='Not connected to the PC';rate.textContent='';peer.classList.remove('busy');ring.style.opacity=0;setTimeout(poll,3000)})}
 poll();";
 
+        static string ScriptText(int count)
+        {
+            string s = Script.Replace("{COUNT}", count.ToString());
+            if (!AppLanguage.IsChinese) return s;
+            return s
+                .Replace("'Close stack'", "'收起堆叠'")
+                .Replace("' file':' files')+' · tap to open'", "' 个文件':' 个文件')+' · 点击展开'")
+                .Replace("<em>Waiting</em>", "<em>等待中</em>")
+                .Replace("'Sent'", "'已发送'")
+                .Replace("'PC disk full'", "'电脑磁盘已满'")
+                .Replace("'Failed'", "'发送失败'")
+                .Replace("'Tap to send files'", "'轻点发送文件'")
+                .Replace("'Not connected to the PC'", "'未连接到电脑'");
+        }
+
         static string Shell(string body)
         {
-            return "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>MacDock File Share</title><style>"
+            string lang = AppLanguage.IsChinese ? "zh-CN" : "en";
+            string title = AppLanguage.IsChinese ? "MacDock 文件共享" : "MacDock File Share";
+            return "<!doctype html><html lang=" + lang + "><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1,viewport-fit=cover\"><title>" + title + "</title><style>"
                 + Css + "</style></head><body>" + body + "</body></html>";
         }
 
@@ -119,12 +136,13 @@ poll();";
 
         static string CodePage(bool locked, bool tried)
         {
-            return Shell(Symbols + "<h1>File Share</h1>" + Radar("<span class=peer>" + Bubble + "<b>" + WebUtility.HtmlEncode(Environment.MachineName) + "</b></span>")
+            bool zh = AppLanguage.IsChinese;
+            return Shell(Symbols + "<h1>" + (zh ? "文件共享" : "File Share") + "</h1>" + Radar("<span class=peer>" + Bubble + "<b>" + WebUtility.HtmlEncode(Environment.MachineName) + "</b></span>")
                 + "<div class=sheet><div class=grab></div>"
-                + (locked ? "<p>Too many wrong codes. Stop File Share on the PC and open it again.</p>"
-                    : "<p>" + (tried ? "Wrong code. " : "") + "Enter the code shown on the PC.</p><form style='text-align:center;margin-top:14px'>"
+                + (locked ? "<p>" + (zh ? "错误次数过多。请在电脑上停止文件共享后重新开启。" : "Too many wrong codes. Stop File Share on the PC and open it again.") + "</p>"
+                    : "<p>" + (tried ? (zh ? "验证码错误。" : "Wrong code. ") : "") + (zh ? "请输入电脑上显示的验证码。" : "Enter the code shown on the PC.") + "</p><form style='text-align:center;margin-top:14px'>"
                     + "<input name=c inputmode=numeric maxlength=6 autocomplete=off aria-label=Code style='font-size:30px;width:7em;text-align:center;letter-spacing:.2em;border:0;border-radius:12px;padding:10px;background:var(--fill);color:inherit'>"
-                    + "<button class=send style='border:0;width:100%;font-size:17px;font-family:inherit;margin-top:14px'>Connect</button></form>")
+                    + "<button class=send style='border:0;width:100%;font-size:17px;font-family:inherit;margin-top:14px'>" + (zh ? "连接" : "Connect") + "</button></form>")
                 + "</div>");
         }
 
@@ -139,6 +157,7 @@ poll();";
 
         string Page()
         {
+            bool zh = AppLanguage.IsChinese;
             var list = new StringBuilder();
             int count;
             lock (gate)
@@ -150,18 +169,18 @@ poll();";
                     string kind = Kind(files[i].Value);
                     int c = Math.Min(i, 12), tilt = i == 0 ? 0 : (i % 2 == 0 ? 1 : -1) * (3 + Math.Min(i, 4) * 2);
                     list.Append("<a class=item style='--c:" + c + ";--r:" + tilt + "' href=\"f/" + i + "\"><span class='icon " + kind + "'>" + Use(kind) + "</span>"
-                        + "<span class=name>" + WebUtility.HtmlEncode(files[i].Key) + "<small>" + (info.Exists ? TransferMeter.Size(info.Length) : "Missing") + "</small></span>"
+                        + "<span class=name>" + WebUtility.HtmlEncode(files[i].Key) + "<small>" + (info.Exists ? TransferMeter.Size(info.Length) : (zh ? "文件已丢失" : "Missing")) + "</small></span>"
                         + "<span class=get>" + Use("get") + "</span></a>");
                 }
             }
             string pc = WebUtility.HtmlEncode(Environment.MachineName);
-            return Shell(Symbols + "<h1>File Share</h1><p>Same Wi-Fi as " + pc + "</p>"
-                + Radar("<label class=peer id=peer for=pick>" + Bubble + "<b>" + pc + "</b><small id=what>Tap to send files</small><small id=rate></small></label>")
-                + "<div class=sheet><div class=grab></div><label class=send for=pick>Choose or drop photos and files</label><input type=file multiple id=pick><div id=out></div>"
-                + (count == 0 ? "<h2>From this PC</h2><p>No files yet. Add some on the PC.</p>"
-                    : "<h2>From this PC</h2><div class=seg role=group aria-label=View><button data-v=list>" + Use("vlist") + "List</button><button data-v=grid>" + Use("vgrid")
-                    + "Grid</button><button data-v=stack>" + Use("vstack") + "Stack</button></div><div id=files class=list>" + list + "</div><button class=pile id=pile></button>")
-                + "</div><script>" + Script.Replace("{COUNT}", count.ToString()) + "</script>");
+            return Shell(Symbols + "<h1>" + (zh ? "文件共享" : "File Share") + "</h1><p>" + (zh ? "与 " + pc + " 处于同一 Wi-Fi" : "Same Wi-Fi as " + pc) + "</p>"
+                + Radar("<label class=peer id=peer for=pick>" + Bubble + "<b>" + pc + "</b><small id=what>" + (zh ? "轻点发送文件" : "Tap to send files") + "</small><small id=rate></small></label>")
+                + "<div class=sheet><div class=grab></div><label class=send for=pick>" + (zh ? "选择或拖放照片和文件" : "Choose or drop photos and files") + "</label><input type=file multiple id=pick><div id=out></div>"
+                + (count == 0 ? "<h2>" + (zh ? "来自此电脑" : "From this PC") + "</h2><p>" + (zh ? "暂无文件。请在电脑上添加要发送的文件。" : "No files yet. Add some on the PC.") + "</p>"
+                    : "<h2>" + (zh ? "来自此电脑" : "From this PC") + "</h2><div class=seg role=group aria-label=View><button data-v=list>" + Use("vlist") + (zh ? "列表" : "List") + "</button><button data-v=grid>" + Use("vgrid")
+                    + (zh ? "网格" : "Grid") + "</button><button data-v=stack>" + Use("vstack") + (zh ? "堆叠" : "Stack") + "</button></div><div id=files class=list>" + list + "</div><button class=pile id=pile></button>")
+                + "</div><script>" + ScriptText(count) + "</script>");
         }
     }
 }

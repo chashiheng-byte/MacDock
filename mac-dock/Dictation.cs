@@ -190,7 +190,7 @@ namespace MacDock
         {
             this.releaseVk = releaseVk;
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; AutoScaleMode = AutoScaleMode.None;
-            Text = "Dictation";
+            Text = AppLanguage.Text("Dictation");
             Point caret; bool atCaret = Caret(out caret);
             Screen screen = Screen.FromPoint(atCaret ? caret : Cursor.Position);
             s = Dpi.Of(screen);
@@ -466,14 +466,15 @@ namespace MacDock
                 GlassRim.Draw(g, ball, d / 2, s, false, false);
                 if (text.Length > 0)
                 {
-                    Font font = Typography.FontFor(Typography.Text(9f * s), text);
-                    float tw = Math.Min(w - 8 * s, g.MeasureString(text, font).Width + 20 * s);
+                    string shownText = AppLanguage.Text(text);
+                    Font font = Typography.FontFor(Typography.Text(9f * s), shownText);
+                    float tw = Math.Min(w - 8 * s, g.MeasureString(shownText, font).Width + 20 * s);
                     var box = new RectangleF(cx - tw / 2, (Margin_ + HeightPx + 12) * s, tw, 26 * s);
                     using (var fill = new SolidBrush(Color.FromArgb(232, 28, 28, 32)))
                     using (GraphicsPath p = Capsule(box)) g.FillPath(fill, p);
                     using (var white = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                     using (var f = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                        g.DrawString(text, font, white, box, f);
+                        g.DrawString(shownText, font, white, box, f);
                 }
             }
             int x = anchor.X - w / 2;

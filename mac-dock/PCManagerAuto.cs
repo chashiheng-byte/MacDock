@@ -14,7 +14,7 @@ namespace MacDock
     static class PcAuto
     {
         public static readonly int[] Choices = { 0, 30, 60, 180, 360, 1440 };
-        public static string Label(int m) { return m == 0 ? "Off" : m < 60 ? "Every " + m + " minutes" : m == 60 ? "Every hour" : m == 1440 ? "Every day" : "Every " + m / 60 + " hours"; }
+        public static string Label(int m) { return m == 0 ? AppLanguage.Text("Off") : m < 60 ? AppLanguage.Format("Every {0} minutes", m) : m == 60 ? AppLanguage.Text("Every hour") : m == 1440 ? AppLanguage.Text("Every day") : AppLanguage.Format("Every {0} hours", m / 60); }
 
         public static int Minutes
         {
@@ -117,7 +117,7 @@ namespace MacDock
         void SetAuto(int m)
         {
             if (m == PcAuto.Minutes) return;
-            if (m > 0 && !Sure("Boost automatically " + PcAuto.Label(m).ToLowerInvariant() + "?", "Each run permanently deletes temporary files older than a day and frees idle memory, without asking again. Personal files are kept.", "Turn On")) return;
+            if (m > 0 && !Sure(AppLanguage.Format("Boost automatically {0}?", AppLanguage.Text(PcAuto.Label(m)).ToLowerInvariant()), "Each run permanently deletes temporary files older than a day and frees idle memory, without asking again. Personal files are kept.", "Turn On")) return;
             PcAuto.Choose(m);
             Invalidate();
         }

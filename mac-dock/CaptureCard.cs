@@ -336,7 +336,7 @@ namespace MacDock
 
         void Chip(Graphics g, string text, float centre, float top, float a)
         {
-            text = Typography.Safe(text);
+            text = Typography.Safe(AppLanguage.Text(text));
             using (var f = Typography.Pixel(11.5f * sc, FontStyle.Regular, text))
             using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {

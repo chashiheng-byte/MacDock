@@ -67,7 +67,7 @@ namespace MacDock
 
         DateTime First
         {
-            get { return month.AddDays(-(((int)month.DayOfWeek - (int)CultureInfo.CurrentCulture.DateTimeFormat.FirstDayOfWeek + 7) % 7)); }
+            get { return month.AddDays(-(((int)month.DayOfWeek - (int)AppLanguage.FirstDayOfWeek + 7) % 7)); }
         }
 
         Rectangle Day(int n) { return new Rectangle(P(11) + (n % 7) * P(30), P(58) + (n / 7) * P(26), P(30), P(26)); }
@@ -100,7 +100,10 @@ namespace MacDock
         void Say(Graphics g, string text, Font f, Color c, Rectangle r)
         {
             text = AppLanguage.Text(Typography.Safe(text));
+            var old = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             TextRenderer.DrawText(g, text, Typography.FontFor(f, text), r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+            g.TextRenderingHint = old;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -112,15 +115,15 @@ namespace MacDock
             Color soft = Theme.Light ? Color.FromArgb(120, 120, 126) : Color.FromArgb(150, 150, 156);
             Color wash = Color.FromArgb(Theme.Light ? 20 : 32, Theme.Light ? Color.Black : Color.White);
             g.Clear(back);
-            CultureInfo dateCulture = AppLanguage.IsChinese ? CultureInfo.GetCultureInfo("zh-CN") : CultureInfo.CurrentCulture;
-            TextRenderer.DrawText(g, month.ToString("MMMM yyyy", dateCulture), Typography.Heading(), new Point(P(14), P(11)), ink);
+            string ym = AppLanguage.FormatDateYm(month);
+            TextRenderer.DrawText(g, ym, Typography.FontFor(Typography.Heading(), ym), new Point(P(14), P(11)), ink);
             foreach (var arrow in new[] { Prev, Next })
             {
                 if (arrow.Contains(mouse)) using (var b = new SolidBrush(wash)) g.FillEllipse(b, arrow);
                 Say(g, arrow == Prev ? "‹" : "›", Typography.Heading(), ink, arrow);
             }
             DateTime first = First;
-            for (int i = 0; i < 7; i++) Say(g, first.AddDays(i).ToString("ddd", dateCulture).Substring(0, 1), Typography.Label(), soft, new Rectangle(Day(i).X, P(36), P(30), P(20)));
+            for (int i = 0; i < 7; i++) Say(g, AppLanguage.WeekdayInitial(first.AddDays(i).DayOfWeek), Typography.Label(), soft, new Rectangle(Day(i).X, P(36), P(30), P(20)));
             for (int n = 0; n < 42; n++)
             {
                 DateTime d = first.AddDays(n);

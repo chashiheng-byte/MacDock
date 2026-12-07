@@ -171,7 +171,7 @@ namespace MacDock
                 top += h + gap;
             }
             if (button == null) return;
-            float bw = g.MeasureString(button, nameFont).Width + 32 * Ds, bh = 30 * Ds;
+            float bw = g.MeasureStringAA(button, nameFont).Width + 32 * Ds, bh = 30 * Ds;
             var on = new Rectangle((int)(pill.Left + (pill.Width - bw) / 2), (int)(pill.Top + y + BodyH - 2 - bh - 2), (int)bw, (int)bh);
             hits.Add(new Hit { Rect = on, Click = act });
             using (var path = Layered.RoundedRect(on, on.Height / 2))

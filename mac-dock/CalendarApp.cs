@@ -88,7 +88,7 @@ namespace MacDock
 
         CalendarApp() : base(Target)
         {
-            Text = "Calendar";
+            Text = AppLanguage.Text("Calendar");
             AutoScaleMode = AutoScaleMode.None;
             MinimumSize = new Size(P(900), P(560));
             Size = new Size(P(1100), P(700));
@@ -474,7 +474,7 @@ namespace MacDock
             for (int i = 0; i < 4; i++) { int v = i; Button_(g, "v" + i, views[i], new Rectangle(left + i * segment, P(12), segment - P(2), P(28)), view == i, () => Show_(v)); }
             Pill(g, new Rectangle(w - P(200), P(12), P(188), P(28)), search.BackColor, P(8));
             using (var pen = new Pen(Soft, 1.4f * S)) { g.DrawEllipse(pen, w - P(194), P(20), P(8), P(8)); g.DrawLine(pen, w - P(187), P(27), w - P(183), P(31)); }
-            string title = view == 3 ? day.Year.ToString(AppLanguage.DisplayCulture) : view == 0 ? day.ToString("d MMMM yyyy", AppLanguage.DisplayCulture) : day.ToString("MMMM yyyy", AppLanguage.DisplayCulture);
+            string title = view == 3 ? (AppLanguage.IsChinese ? day.Year + "年" : day.Year.ToString(AppLanguage.DisplayCulture)) : view == 0 ? AppLanguage.FormatDateYmd(day) : AppLanguage.FormatDateYm(day);
             using (Font big = Typography.Pixel(26 * S, FontStyle.Bold, title))
             using (var b = new SolidBrush(Ink))
             {
@@ -505,7 +505,7 @@ namespace MacDock
         {
             DateTime first = FirstOfGrid(day);
             float cw = b.Width / 7f, ch = (b.Height - P(22)) / 6f;
-            for (int i = 0; i < 7; i++) Say(g, first.AddDays(i).ToString("ddd", AppLanguage.DisplayCulture), Typography.Secondary(), Soft, new Rectangle((int)(b.X + i * cw), b.Y, (int)cw - P(8), P(22)), TextFormatFlags.Right);
+            for (int i = 0; i < 7; i++) Say(g, AppLanguage.WeekdayShort(first.AddDays(i).DayOfWeek), Typography.Secondary(), Soft, new Rectangle((int)(b.X + i * cw), b.Y, (int)cw - P(8), P(22)), TextFormatFlags.Right);
             for (int n = 0; n < 42; n++)
             {
                 DateTime d = first.AddDays(n);
@@ -515,7 +515,11 @@ namespace MacDock
                 Color ink = d.Month == day.Month ? Ink : Color.FromArgb(110, Soft);
                 Hit("d" + n, cell, () => { day = d; if (d.Month != loadedFrom.AddDays(21).Month) Load_(); Invalidate(); }, () => New(d.AddHours(9), false));
                 DayNumber(g, d, new Rectangle(cell.Right - P(28), cell.Y + P(3), P(23), P(23)), ink);
-                if (n % 7 == 0) Say(g, "W" + AppLanguage.DisplayCulture.Calendar.GetWeekOfYear(d, AppLanguage.DisplayCulture.DateTimeFormat.CalendarWeekRule, AppLanguage.DisplayCulture.DateTimeFormat.FirstDayOfWeek), Typography.Label(), Color.FromArgb(130, Soft), new Rectangle(cell.X + P(5), cell.Y + P(5), P(40), P(18)));
+                if (n % 7 == 0)
+                {
+                    int wk = AppLanguage.DisplayCulture.Calendar.GetWeekOfYear(d, AppLanguage.DisplayCulture.DateTimeFormat.CalendarWeekRule, AppLanguage.FirstDayOfWeek);
+                    Say(g, AppLanguage.IsChinese ? "第" + wk + "周" : "W" + wk, Typography.Label(), Color.FromArgb(130, Soft), new Rectangle(cell.X + P(5), cell.Y + P(5), P(44), P(18)));
+                }
                 string holiday = showHolidays && Holidays.On ? Holidays.NameOn(d) : null;
                 var lines = On(d);
                 int y = cell.Y + P(28), room = Math.Max(0, (cell.Bottom - y) / P(19));
@@ -538,7 +542,7 @@ namespace MacDock
                     Say(g, (ev.AllDay ? "" : ev.Start.ToString("H:mm") + " ") + ev.Title, Typography.Label(), sel ? Color.White : Ink, new Rectangle(r.X + P(9), r.Y, r.Width - P(10), r.Height));
                     EventHit(ev, r);
                 }
-                if (lines.Count > fits) { var more = new Rectangle(cell.X + P(8), y, cell.Width - P(12), P(18)); Say(g, (lines.Count - fits) + " more", Typography.Label(), Soft, more); Hit("m" + n, more, () => { day = d; Show_(0); }); }
+                if (lines.Count > fits) { var more = new Rectangle(cell.X + P(8), y, cell.Width - P(12), P(18)); Say(g, AppLanguage.Format("{0} more", lines.Count - fits), Typography.Label(), Soft, more); Hit("m" + n, more, () => { day = d; Show_(0); }); }
             }
         }
 
@@ -557,7 +561,7 @@ namespace MacDock
             {
                 DateTime d = first.AddDays(c);
                 int x = (int)(b.X + gutter + c * cw);
-                Say(g, d.ToString("ddd"), Typography.Secondary(), Soft, new Rectangle(x, b.Y, (int)cw / 2, P(24)), TextFormatFlags.Right);
+                Say(g, AppLanguage.WeekdayShort(d.DayOfWeek), Typography.Secondary(), Soft, new Rectangle(x, b.Y, (int)cw / 2, P(24)), TextFormatFlags.Right);
                 DayNumber(g, d, new Rectangle(x + (int)cw / 2 + P(6), b.Y, P(23), P(23)), Ink);
                 var allDay = On(d).Where(ev => ev.AllDay).ToList();
                 var strip = new Rectangle(x + P(2), b.Y + P(29), (int)cw - P(4), P(20));
@@ -579,7 +583,7 @@ namespace MacDock
                 {
                     int y = (int)(top + i * hour - hourScroll);
                     g.DrawLine(pen, b.X + gutter, y, b.Right, y);
-                    Say(g, DateTime.Today.AddHours(i).ToString("h tt", AppLanguage.DisplayCulture), Typography.Label(), Soft, new Rectangle(b.X, y - P(9), gutter - P(6), P(18)), TextFormatFlags.Right);
+                    Say(g, AppLanguage.FormatHour(DateTime.Today.AddHours(i)), Typography.Label(), Soft, new Rectangle(b.X, y - P(9), gutter - P(6), P(18)), TextFormatFlags.Right);
                 }
                 for (int c = 0; c < cols; c++) g.DrawLine(pen, b.X + gutter + c * cw, top, b.X + gutter + c * cw, b.Bottom);
             }
@@ -632,9 +636,9 @@ namespace MacDock
         void MiniMonth(Graphics g, DateTime month, Rectangle r, bool side)
         {
             DateTime first = FirstOfGrid(month);
-            Say(g, month.ToString(side ? "MMMM yyyy" : "MMMM", AppLanguage.DisplayCulture), Typography.Heading(), !side && month.Month == DateTime.Today.Month && month.Year == DateTime.Today.Year ? Red : Ink, new Rectangle(r.X + P(4), r.Y, r.Width - P(8), P(22)));
+            Say(g, side ? AppLanguage.FormatDateYm(month) : AppLanguage.MonthFull(month), Typography.Heading(), !side && month.Month == DateTime.Today.Month && month.Year == DateTime.Today.Year ? Red : Ink, new Rectangle(r.X + P(4), r.Y, r.Width - P(8), P(22)));
             float cw = r.Width / 7f, ch = (r.Height - P(40)) / 6f;
-            for (int i = 0; i < 7; i++) Say(g, first.AddDays(i).ToString("ddd", AppLanguage.DisplayCulture).Substring(0, 1), Typography.Label(), Soft, new Rectangle((int)(r.X + i * cw), r.Y + P(22), (int)cw, P(16)), TextFormatFlags.HorizontalCenter);
+            for (int i = 0; i < 7; i++) Say(g, AppLanguage.WeekdayInitial(first.AddDays(i).DayOfWeek), Typography.Label(), Soft, new Rectangle((int)(r.X + i * cw), r.Y + P(22), (int)cw, P(16)), TextFormatFlags.HorizontalCenter);
             for (int n = 0; n < 42; n++)
             {
                 DateTime d = first.AddDays(n);
@@ -678,7 +682,7 @@ namespace MacDock
                 var r = new Rectangle(x + P(56), at(ys[i]), w - P(56), P(30));
                 DateTime when;
                 if (!DateTime.TryParse(store.Text, CultureInfo.CurrentCulture, DateTimeStyles.None, out when)) when = day;
-                Say(g, when.ToString(editing.AllDay ? "ddd d MMM yyyy" : "ddd d MMM yyyy  HH:mm", AppLanguage.DisplayCulture), Typography.Secondary(), Ink, new Rectangle(r.X + P(8), r.Y, r.Width - P(10), r.Height));
+                Say(g, editing.AllDay ? AppLanguage.FormatDateShortWdMdY(when) : AppLanguage.FormatDateShortWdMdY(when) + "  " + AppLanguage.FormatTime(when), Typography.Secondary(), Ink, new Rectangle(r.X + P(8), r.Y, r.Width - P(10), r.Height));
                 Hit("date" + i, r, () => MacDatePicker.Show(this, PointToScreen(new Point(r.Right - P(232), r.Bottom + P(4))), when, !editing.AllDay, picked_ =>
                 {
                     if (editing == null) return;
@@ -694,11 +698,11 @@ namespace MacDock
             Hit("allday", sw, () => { editing.AllDay = !editing.AllDay; Invalidate(); });
 
             var rep = new Rectangle(x, at(240), w, P(28));
-            Button_(g, "repeat", "Repeat: " + LocalEvents.RepeatNames[Math.Max(0, Math.Min(4, editing.Repeat))] + "  ▾", rep, false,
+            Button_(g, "repeat", AppLanguage.Format("Repeat: {0}", AppLanguage.Text(LocalEvents.RepeatNames[Math.Max(0, Math.Min(4, editing.Repeat))])) + "  ▾", rep, false,
                 () => ShowMenu(LocalEvents.RepeatNames.Select((n, i) => Row(n, () => { if (editing != null) { editing.Repeat = i; Invalidate(); } })).ToList(), PointToScreen(new Point(rep.X, rep.Bottom))));
             var al = new Rectangle(x, at(272), w, P(28));
             int a = Math.Max(0, Array.IndexOf(LocalEvents.Alerts, editing.Alert));
-            Button_(g, "alert", "Alert: " + LocalEvents.AlertNames[a] + "  ▾", al, false,
+            Button_(g, "alert", AppLanguage.Format("Alert: {0}", AppLanguage.Text(LocalEvents.AlertNames[a])) + "  ▾", al, false,
                 () => ShowMenu(LocalEvents.AlertNames.Select((n, i) => Row(n, () => { if (editing != null) { editing.Alert = LocalEvents.Alerts[i]; editing.Alerted = null; Invalidate(); } })).ToList(), PointToScreen(new Point(al.X, al.Bottom))));
             for (int i = 0; i < LocalEvents.Colours.Length; i++)
             {

@@ -152,7 +152,7 @@ namespace MacDock
             for (int i = 0; i < days; i++, y += 26 * s)
             {
                 WeatherRule(g, x, y, w);
-                WxArt.Text(g, i == 0 ? "Today" : WeatherFeed.At(d.DTime[i]).ToString("ddd", CultureInfo.InvariantCulture), 13 * s, true, white, x, y, 48 * s, 26 * s);
+                WxArt.Text(g, i == 0 ? "Today" : AppLanguage.WeekdayShort(WeatherFeed.At(d.DTime[i]).DayOfWeek), 13 * s, true, white, x, y, 48 * s, 26 * s);
                 int rain = d.DRain[i];
                 WxArt.Icon(g, d.DCode[i], true, x + 62 * s, y + 13 * s, 0.8f * s, 255);
                 if (rain >= 20) WxArt.Text(g, rain + "%", 9.5f * s, true, Color.FromArgb(143, 224, 255), x + 76 * s, y, 30 * s, 26 * s);
@@ -175,15 +175,15 @@ namespace MacDock
 
             if (weatherDetails)
             {
-                string[] compass = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+                string[] compass = AppLanguage.IsChinese ? new[] { "北", "东北", "东", "东南", "南", "西南", "西", "西北" } : new[] { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
                 string uv = d.Uv < 3 ? "Low" : d.Uv < 6 ? "Moderate" : d.Uv < 8 ? "High" : d.Uv < 11 ? "Very high" : "Extreme";
                 string air = d.Aqi < 0 ? "Not available" : d.Aqi <= 50 ? "Good" : d.Aqi <= 100 ? "Moderate" : d.Aqi <= 150 ? "Unhealthy for some" : d.Aqi <= 200 ? "Unhealthy" : d.Aqi <= 300 ? "Very unhealthy" : "Hazardous";
                 bool sun = d.Rise != null && d.Rise.Length > 0 && d.Set != null && d.Set.Length > 0;
                 string[][] cells =
                 {
-                    new[] { "FEELS LIKE", WeatherFeed.Deg(d.Feels) + "°", "Actual " + WeatherFeed.Deg(d.Temp) + "°" },
+                    new[] { "FEELS LIKE", WeatherFeed.Deg(d.Feels) + "°", AppLanguage.Format("Actual {0}°", WeatherFeed.Deg(d.Temp)) },
                     new[] { "HUMIDITY", Math.Round(d.Humidity) + "%", "Relative" },
-                    new[] { "WIND", WeatherFeed.Speed(d.Wind), "From " + compass[(int)Math.Round(d.WindDir / 45.0) % 8] },
+                    new[] { "WIND", WeatherFeed.Speed(d.Wind), AppLanguage.Format("From {0}", compass[(int)Math.Round(d.WindDir / 45.0) % 8]) },
                     new[] { "UV INDEX", Math.Round(d.Uv).ToString(), uv },
                     new[] { "CHANCE OF RAIN", d.DRain[0] + "%", "Today" },
                     new[] { "AIR QUALITY", d.Aqi < 0 ? "--" : Math.Round(d.Aqi).ToString(), air },
@@ -208,7 +208,7 @@ namespace MacDock
             WeatherButton(g, r, new RectangleF(x + half + 6 * s, y + 2 * s, half, 28 * s), "Change Location…", () => { BeginClose(); SettingsForm.ShowSettings("island-widgets"); });
             y += 34 * s;
             var foot = new RectangleF(x, y, w, 18 * s);
-            WxArt.Text(g, (WeatherFeed.Failed ? "Offline · " : "") + "Updated " + WeatherFeed.Clock(d.Fetched.ToLocalTime()) + " · Open-Meteo · Refresh", 10 * s, false, dim, foot.X, foot.Y, foot.Width, foot.Height, StringAlignment.Center);
+            WxArt.Text(g, (WeatherFeed.Failed ? AppLanguage.Text("Offline · ") : "") + AppLanguage.Format("Updated {0} · Open-Meteo · Refresh", WeatherFeed.Clock(d.Fetched.ToLocalTime())), 10 * s, false, dim, foot.X, foot.Y, foot.Width, foot.Height, StringAlignment.Center);
             r.Hits.Add(new KeyValuePair<Rectangle, Action>(Rectangle.Round(foot), WeatherFeed.Poke));
             g.Restore(state);
         }

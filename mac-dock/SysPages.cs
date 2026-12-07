@@ -72,7 +72,7 @@ namespace MacDock
 
         void Pick(SetCard c, string label, string[] options, int index, Func<int, bool> apply)
         {
-            PickerRow(c, label, options, index, apply, "Windows refused the change to \"" + label + "\".");
+            PickerRow(c, label, options, index, apply, AppLanguage.Format("Windows refused the change to \"{0}\".", AppLanguage.Text(label)));
         }
 
         void Act(SetCard c, string label, string value, Func<bool> work)
@@ -81,7 +81,7 @@ namespace MacDock
             {
                 bool ok = false;
                 try { ok = work(); } catch (Exception ex) { Program.Log(ex); }
-                OnUi(() => { SetStatus(ok ? "" : "Couldn't do \"" + label + "\"."); Reload(); });
+                OnUi(() => { SetStatus(ok ? "" : AppLanguage.Format("Couldn't do \"{0}\".", AppLanguage.Text(label))); Reload(); });
             }));
         }
 
@@ -183,7 +183,7 @@ namespace MacDock
                 foreach (var s in saved)
                 {
                     var p = s;
-                    Link(c, Typography.Safe(p.Value), "Forget", Confirm("Forget the network \"" + p.Value + "\"?", () => { SysNative.ForgetWifi(p.Key, p.Value); Reload(); }));
+                    Link(c, Typography.Safe(p.Value), "Forget", Confirm(AppLanguage.Format("Forget the network \"{0}\"?", p.Value), () => { SysNative.ForgetWifi(p.Key, p.Value); Reload(); }));
                 }
             }
 
@@ -490,7 +490,7 @@ namespace MacDock
         void SystemPanel()
         {
             SetCard c = Group("Storage");
-            var drives = Load("drives", () => DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => new[] { d.Name, Bytes(d.AvailableFreeSpace) + " free of " + Bytes(d.TotalSize) }).ToList());
+            var drives = Load("drives", () => DriveInfo.GetDrives().Where(d => d.IsReady).Select(d => new[] { d.Name, AppLanguage.Format("{0} free of {1}", Bytes(d.AvailableFreeSpace), Bytes(d.TotalSize)) }).ToList());
             if (drives != null) foreach (string[] d in drives) Info(c, d[0], d[1]);
             RegSwitch(c, "Storage Sense", CdsRoot + @"StorageSense\Parameters\StoragePolicy", "01", 1, 0, 0, null);
             Link(c, "Clean temporary files", "PC Manager", () => PCManagerApp.OpenWindow());
@@ -519,7 +519,7 @@ namespace MacDock
             Info(c, "Name", Environment.MachineName);
             Info(c, "Windows build", Environment.OSVersion.Version.ToString());
             Info(c, "Processor", Typography.Safe((SysNative.Reg(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", Registry.LocalMachine) as string ?? "").Trim()));
-            Info(c, "Running for", (int)TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount)).TotalHours + " hours");
+            Info(c, "Running for", AppLanguage.Format("{0} hours", (int)TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount)).TotalHours));
             Win(c, "Rename this PC (needs administrator)", "ms-settings:about");
         }
 
@@ -563,7 +563,7 @@ namespace MacDock
             else foreach (string[] a in apps)
             {
                 string name = a[0], command = a[1];
-                Link(c, Typography.Safe(name), null, Confirm("Uninstall " + name + "? Its own uninstaller will open.", () =>
+                Link(c, Typography.Safe(name), null, Confirm(AppLanguage.Format("Uninstall {0}? Its own uninstaller will open.", name), () =>
                 {
                     try
                     {

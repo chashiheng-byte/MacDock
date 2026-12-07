@@ -291,7 +291,7 @@ namespace MacDock
                 Color ink = on ? Color.White : Ink, soft = on ? Color.FromArgb(220, 255, 255, 255) : Soft;
                 Symbol(g, x.Folder ? "folder" : "doc", r.X + 15, r.Y + RowH / 2, on ? Color.White : x.Folder ? Color.FromArgb(64, 169, 255) : Soft);
                 Say(g, x.Name, body, ink, new RectangleF(r.X + 30, r.Y, r.Width - 258, RowH), StringAlignment.Near);
-                Say(g, x.Date.ToString("d MMM yyyy, HH:mm"), small, soft, new RectangleF(list.Right - 218, r.Y, 124, RowH), StringAlignment.Near);
+                Say(g, AppLanguage.FormatFileDate(x.Date), small, soft, new RectangleF(list.Right - 218, r.Y, 124, RowH), StringAlignment.Near);
                 Say(g, x.Folder ? "--" : Bytes(x.Size), small, soft, new RectangleF(list.Right - 90, r.Y, 76, RowH), StringAlignment.Far);
             }
             g.Restore(state);
@@ -381,7 +381,7 @@ namespace MacDock
                 if (ext.Length > 1 && !ext.Contains("*") && !filters[filter].Value.Split(';').Any(p => typed.EndsWith(p.TrimStart('*'), StringComparison.OrdinalIgnoreCase))) typed += ext;
             }
             string full = Path.Combine(folder, typed);
-            if (File.Exists(full) && MacBox.Show(this, "\"" + typed + "\" already exists. Do you want to replace it?", "Replace file?", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            if (File.Exists(full) && MacBox.Show(this, AppLanguage.Format("\"{0}\" already exists. Do you want to replace it?", typed), "Replace file?", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
             Done0(new[] { full });
         }
 

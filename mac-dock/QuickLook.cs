@@ -520,7 +520,7 @@ namespace MacDock
             int w = ClientSize.Width;
             using (var b = new SolidBrush(BackColor)) g.FillRectangle(b, 0, 0, w, Strip);
             string label = OpenLabel;
-            int wide = Math.Min(w - P(Tools ? 272 : 110), TextRenderer.MeasureText(label, Typography.Secondary()).Width + P(20));
+            int wide = Math.Min(w - P(Tools ? 272 : 110), SetText.MeasureText(label, Typography.Secondary(), new Size(int.MaxValue, 100), TextFormatFlags.NoPadding).Width + P(20));
             tools[0] = new Rectangle(P(10), P(6), P(32), P(28));
             tools[1] = CanRotate ? new Rectangle(P(46), P(6), P(32), P(28)) : Rectangle.Empty;
             tools[2] = new Rectangle(w - wide - P(10), P(6), wide, P(28));
@@ -673,7 +673,11 @@ namespace MacDock
 
         void Say(Graphics g, string s, Rectangle r, Font f, Color c)
         {
-            TextRenderer.DrawText(g, Typography.Safe(s), f, r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            s = Typography.Safe(AppLanguage.Text(s));
+            var old = g.TextRenderingHint;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            TextRenderer.DrawText(g, s, Typography.FontFor(f, s), r, c, TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            g.TextRenderingHint = old;
         }
 
         protected override void OnPaint(PaintEventArgs e)

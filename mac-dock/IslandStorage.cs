@@ -257,7 +257,7 @@ namespace MacDock
                 right = DrivePill(g, right, cy, "Open", true, alpha, popDriveOpen) - 10;
             }
             float x = left + d + IslandTheme.PopGap;
-            string detail = popDriveGone ? RemovalText(s) : StorageInfo.Size(s.Free) + " free of " + StorageInfo.Size(s.Total);
+            string detail = popDriveGone ? RemovalText(s) : AppLanguage.Format("{0} free of {1}", StorageInfo.Size(s.Free), StorageInfo.Size(s.Total));
             Color detailColor = popDriveGone && detail == "Disconnected unexpectedly" ? Color.FromArgb(255, 159, 10) : IslandTheme.TextSecondary;
             // Two lines as one block, centred on the ring.
             float a = PopCap(g, boldFont), b = PopCap(g, nameFont), top = cy - (a + IslandTheme.PopLineGap + b) / 2;

@@ -334,8 +334,8 @@ namespace MacDock
             DateTime t;
             return DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.None, out t) ? t : DateTime.MinValue;
         }
-        public static string Clock(DateTime t) { return t.ToString(Hours24 ? "HH:mm" : "h:mm tt", CultureInfo.InvariantCulture); }
-        public static string Hour(DateTime t) { return t.ToString(Hours24 ? "HH" : "h tt", CultureInfo.InvariantCulture); }
+        public static string Clock(DateTime t) { return AppLanguage.FormatTime(t, Hours24); }
+        public static string Hour(DateTime t) { return AppLanguage.FormatHour(t, Hours24); }
 
         // ---------- the older, smaller view the idle island and the other cards read (display units) ----------
 

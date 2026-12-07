@@ -12,7 +12,7 @@ namespace MacDock
     sealed partial class IslandForm
     {
         static bool TogglesOn { get { return SetCfg.GetBool("island-toggles", true); } }
-        static int ToggleH { get { return TogglesOn ? (int)(30 * Ds) + IslandTheme.CardInset + 1 : 0; } }
+        static int ToggleH { get { return TogglesOn ? (int)(34 * Ds) + IslandTheme.CardInset : 0; } }
 
         // null: not read yet, or Windows exposes no such switch. Order: Wi-Fi, Bluetooth, Night Light.
         readonly bool?[] togState = new bool?[3];
@@ -116,19 +116,23 @@ namespace MacDock
         {
             TogglesRefresh();
             panelLayout = pill; togY = y; togBand = new RectangleF(pill.Left, pill.Top + y, pill.Width, ToggleH);
-            float d = 30 * Ds, gap = 10 * Ds, x = pill.Left + 18, top = pill.Top + y + 2;
+            float d = 34 * Ds, gap = 8 * Ds, x = pill.Left + IslandTheme.CardInset, top = pill.Top + y;
             string[] glyph = { "wifi", "bluetooth", "warm" };
             for (int i = 0; i < 3; i++)
             {
                 var r = new RectangleF(x + i * (d + gap), top, d, d);
                 float k = (float)Math.Max(0, Math.Min(1, togAnim[i].Value));
-                Color off = Color.FromArgb(46, 255, 255, 255), on = CcGlyphs.Accent(glyph[i]);
-                Color fill = Color.FromArgb((int)(off.A + (255 - off.A) * k), (int)(255 + (on.R - 255) * k), (int)(255 + (on.G - 255) * k), (int)(255 + (on.B - 255) * k));
-                int ga = togState[i] == null ? alpha / 3 : alpha;
-                using (var b = new SolidBrush(A(fill, ga))) g.FillEllipse(b, r);
+                bool unavailable = togState[i] == null;
+                Color off = Color.FromArgb(unavailable ? 18 : 28, 255, 255, 255), on = CcGlyphs.Accent(glyph[i]);
+                Color fill = Color.FromArgb((int)(off.A + (245 - off.A) * k), (int)(255 + (on.R - 255) * k), (int)(255 + (on.G - 255) * k), (int)(255 + (on.B - 255) * k));
+                using (var b = new SolidBrush(A(fill, alpha))) g.FillEllipse(b, r);
+                using (var rimBrush = new LinearGradientBrush(r, A(Color.FromArgb((int)(unavailable ? 24 : 44 + 30 * k), 255, 255, 255), alpha), A(Color.FromArgb(12, 255, 255, 255), alpha), LinearGradientMode.Vertical))
+                using (var rim = new Pen(rimBrush, 1f))
+                    g.DrawEllipse(rim, RectangleF.Inflate(r, -0.5f, -0.5f));
                 // the glyph pops a little while the state changes
-                float pop = 1f + 0.18f * (float)Math.Sin(Math.PI * k);
-                IslandSharp.Cc(g, glyph[i], r.X + d / 2f, r.Y + d / 2f, d / 36f * pop, A(Color.White, ga));
+                float pop = 1f + 0.14f * (float)Math.Sin(Math.PI * k);
+                int iconAlpha = unavailable ? alpha * 115 / 255 : alpha * (int)(218 + 37 * k) / 255;
+                IslandSharp.Cc(g, glyph[i], r.X + d / 2f, r.Y + d / 2f, 0.76f * Ds * pop, A(Color.White, iconAlpha));
                 int index = i;
                 hits.Add(new Hit { Rect = Rectangle.Round(r), Click = () => ToggleFlip(index) });
             }
@@ -138,21 +142,31 @@ namespace MacDock
                 try { togVolume = Audio.Volume; togMuted = Audio.Muted; } catch { }
             }
             float sx = x + 3 * (d + gap) + 4 * Ds;
-            var s = new RectangleF(sx, top, pill.Right - 18 - sx, d);
+            var s = new RectangleF(sx, top, pill.Right - IslandTheme.CardInset - sx, d);
+            // Unified glass capsule housing the speaker toggle and compact volume slider.
+            using (var cap = Continuous(s, d / 2f))
+            using (var capFill = new SolidBrush(A(Color.FromArgb(22, 255, 255, 255), alpha)))
+            using (var rimBrush = new LinearGradientBrush(s, A(Color.FromArgb(40, 255, 255, 255), alpha), A(Color.FromArgb(12, 255, 255, 255), alpha), LinearGradientMode.Vertical))
+            using (var capRim = new Pen(rimBrush, 1f))
+            {
+                g.FillPath(capFill, cap);
+                g.DrawPath(capRim, cap);
+            }
             var mute = new Rectangle((int)s.X, (int)s.Y, (int)d, (int)d);
             hits.Add(new Hit { Rect = mute, Click = () => { try { Audio.Muted = !Audio.Muted; } catch { } } });
-            togSlider = new Rectangle((int)(s.X + d), (int)s.Y, (int)(s.Width - d), (int)d);
+            togSlider = new Rectangle((int)(s.X + d - 2 * Ds), (int)s.Y, (int)(s.Width - d + 2 * Ds), (int)d);
             float level = togMuted ? 0 : Math.Max(0, Math.Min(1, togVolume));
-            var line = new RectangleF(togSlider.Left + d / 2f, s.Y + d / 2f - 3 * Ds, togSlider.Width - d, 6 * Ds);
-            Color rest = A(Color.FromArgb(46, 255, 255, 255), alpha), white = A(Color.White, alpha);
-            using (var path = Layered.RoundedRect(line, line.Height / 2))
+            float trackPadL = 8 * Ds, trackPadR = 13 * Ds;
+            var line = new RectangleF(togSlider.Left + trackPadL, s.Y + d / 2f - 2.5f * Ds, Math.Max(20f, togSlider.Width - trackPadL - trackPadR), 5f * Ds);
+            Color rest = A(Color.FromArgb(44, 255, 255, 255), alpha), white = A(Color.White, alpha);
+            using (var path = Layered.RoundedRect(line, line.Height / 2f))
             using (var b = new SolidBrush(rest)) g.FillPath(b, path);
             if (level > 0)
-                using (var path = Layered.RoundedRect(new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * level), line.Height), line.Height / 2))
+                using (var path = Layered.RoundedRect(new RectangleF(line.X, line.Y, Math.Max(line.Height, line.Width * level), line.Height), line.Height / 2f))
                 using (var b = new SolidBrush(white)) g.FillPath(b, path);
-            if (alpha >= 128) SliderKnob.Draw(g, line, level, togDrag, Ds, white, rest, "toggles", () => { dragDirty = true; Wake(); });
+            if (alpha >= 128) SliderKnob.Draw(g, line, level, togDrag, Ds, white, rest, "toggles", () => { dragDirty = true; Wake(); }, 0.66f);
             string speaker = togMuted || togVolume <= 0.001f ? "mute" : togVolume < 0.34f ? "speakerwave1" : togVolume < 0.67f ? "speakerwave2" : "speakerwave";
-            IslandSharp.Cc(g, speaker, s.X + d / 2f + 2, s.Y + d / 2f, d / 38f, white);
+            IslandSharp.Cc(g, speaker, s.X + d / 2f + 1f * Ds, s.Y + d / 2f, 0.74f * Ds, A(Color.White, alpha * 238 / 255));
         }
     }
 }
