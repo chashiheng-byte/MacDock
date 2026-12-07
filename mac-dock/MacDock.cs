@@ -263,7 +263,15 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                         if (!dock.IsHandleCreated || dock.IsDisposed) return;
                         dock.BeginInvoke((Action)(() =>
                         {
-                            try { dock.Reassert(); bar.Reposition(); island.Reposition(); if (!Fullscreen.Active) { DockForm.KeepOnTop(bar); if (IslandForm.Enabled) DockForm.KeepOnTop(island); } } catch (Exception ex) { Program.Log(ex); }
+                            try
+                            {
+                                // Re-evaluate fullscreen immediately before reasserting so resolution changes when launching
+                                // an exclusive-fullscreen game never flash the dock, top bar, or island over the game.
+                                Fullscreen.Update(true);
+                                dock.Reassert(); bar.Reposition(); island.Reposition();
+                                if (!Fullscreen.Active) { DockForm.KeepOnTop(bar); if (IslandForm.Enabled) DockForm.KeepOnTop(island); }
+                            }
+                            catch (Exception ex) { Program.Log(ex); }
                         }));
                     }
                     catch (Exception ex) { Program.Log(ex); }
@@ -578,7 +586,8 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
             if (Handoff) return; // a new instance takes over; keep it hidden and keep the state file
             hidden = false;
 
-            foreach (IntPtr h in TrayWindows()) NativeMethods.ShowWindowAsync(h, SW_SHOWNA);
+            List<IntPtr> trays = TrayWindows();
+            foreach (IntPtr h in trays) NativeMethods.ShowWindowAsync(h, SW_SHOWNA);
 
             IntPtr tray = FindWindow("Shell_TrayWnd", null);
             if (tray != IntPtr.Zero)
@@ -586,13 +595,13 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                 APPBARDATA set = NewData(tray);
                 set.lParam = (IntPtr)previousState; // exactly what the user had, including their own auto-hide choice
                 SHAppBarMessage(ABM_SETSTATE, ref set);
-                // Nudge Explorer to re-read taskbar settings and relayout (pins can stay blank after SW_HIDE otherwise)
-                IntPtr res;
-                SendMessageTimeout((IntPtr)0xFFFF, 0x1A, IntPtr.Zero, "TraySettings", 2, 500, out res);
+                // Nudge Explorer asynchronously to re-read taskbar settings without blocking on hung third-party windows.
+                foreach (IntPtr th in trays) SendNotifyMessage(th, 0x1A, IntPtr.Zero, "TraySettings");
                 try { File.Delete(StatePath()); } catch { }
             }
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SendNotifyMessage(IntPtr h, uint m, IntPtr w, string l);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);
         static string StatePath() { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "taskbar-state.txt"); }
 
@@ -690,6 +699,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
         [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Win32.RECT r);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
@@ -733,7 +743,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         public bool Div;        // user divider before it, as shown (moves while rearranging)
         public Bitmap Icon;
         // Icon pre-scaled to whole pixel sizes, so a frame blits 1:1 instead of re-filtering the 96px source.
-        public readonly Dictionary<int, Bitmap> Scaled = new Dictionary<int, Bitmap>();
+        public Dictionary<int, Bitmap> Scaled = new Dictionary<int, Bitmap>();
         public Bitmap ScaledFrom;
         public List<IntPtr> Handles = new List<IntPtr>();
         public List<Item> Members; // Split: the app items in the group; AppFolder: its apps
@@ -1283,8 +1293,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
             }
             // The live blur is the pill's exact shape, including its slide out of sight.
             RectangleF glass = pillRect; glass.Offset(0, (float)(hideSpring.Value * HideDistance));
-            LiveBlur.Set(this, new GlassShape(RectangleF.Inflate(glass, -0.5f, -0.5f), PillRadius));
-            LiveBlur.Wide(this);
+            LiveBlur.SetWideAt(this, Left, new GlassShape(RectangleF.Inflate(glass, -0.5f, -0.5f), PillRadius));
             surface.Present(Handle, Left, Top);
         }
 
@@ -1311,32 +1320,51 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                 if (!GlassRim.Around(g, pillRect, PillRadius, 1f, Sc)) g.DrawPath(rim, pill);
             }
 
-            using (var dot = new SolidBrush(Color.FromArgb(220, 255, 255, 255)))
-            using (var sepPen = new Pen(Color.FromArgb(90, 255, 255, 255)))
+            using (var dotShadow = new SolidBrush(Color.FromArgb(64, 0, 0, 0)))
+            using (var dot = new SolidBrush(Color.FromArgb(238, 255, 255, 255)))
             {
-                for (int i = 0; i < items.Count; i++)
+                float sepTop = pillRect.Top + Px(12), sepBot = pillRect.Bottom - Px(12);
+                RectangleF sepGradRect = new RectangleF(0, sepTop - 1f, 4f, Math.Max(4f, sepBot - sepTop + 2f));
+                using (var sepBrush = new LinearGradientBrush(sepGradRect, Color.FromArgb(14, 255, 255, 255), Color.FromArgb(14, 255, 255, 255), LinearGradientMode.Vertical))
                 {
-                    Item it = items[i];
-
-                    if (it.SepBefore && i > 0)
+                    sepBrush.InterpolationColors = new ColorBlend
                     {
-                        float x = it.Rect.Left - (Gap + GroupGap) / 2f;
-                        g.DrawLine(sepPen, x, pillRect.Top + Px(14), x, pillRect.Bottom - Px(14));
-                    }
-
-                    if (it == dragItem) continue; // drawn last, lifted above the others
-                    if (it == dropHot || it == combineHot) // file drag resting here: it will take the drop
+                        Colors = new[] { Color.FromArgb(14, 255, 255, 255), Color.FromArgb(112, 255, 255, 255), Color.FromArgb(112, 255, 255, 255), Color.FromArgb(14, 255, 255, 255) },
+                        Positions = new[] { 0f, 0.22f, 0.78f, 1f }
+                    };
+                    using (var sepPen = new Pen(sepBrush, Math.Max(1f, Sc * 0.95f)))
                     {
-                        RectangleF hr = RectangleF.Inflate(it.Rect, Px(5), Px(5));
-                        using (GraphicsPath hp = RoundedRect(hr, Px(Tokens.RadiusMd)))
-                        using (var hf = new SolidBrush(Color.FromArgb(70, 255, 255, 255)))
-                        using (var hb = new Pen(Color.FromArgb(190, 255, 255, 255), 2f))
-                        { g.FillPath(hf, hp); g.DrawPath(hb, hp); }
+                        for (int i = 0; i < items.Count; i++)
+                        {
+                            Item it = items[i];
+
+                            if (it.SepBefore && i > 0)
+                            {
+                                float x = (float)Math.Round(it.Rect.Left - (Gap + GroupGap) / 2f) + 0.5f;
+                                g.DrawLine(sepPen, x, sepTop, x, sepBot);
+                            }
+
+                            if (it == dragItem) continue; // drawn last, lifted above the others
+                            if (it == dropHot || it == combineHot) // file drag resting here: it will take the drop
+                            {
+                                RectangleF hr = RectangleF.Inflate(it.Rect, Px(5), Px(5));
+                                using (GraphicsPath hp = RoundedRect(hr, Px(Tokens.RadiusMd)))
+                                using (var hf = new SolidBrush(Color.FromArgb(70, 255, 255, 255)))
+                                using (var hb = new Pen(Color.FromArgb(190, 255, 255, 255), 2f))
+                                { g.FillPath(hf, hp); g.DrawPath(hb, hp); }
+                            }
+                            if (it.Kind == Kind.Folder && preview is DownloadsFan && previewItem != null && previewItem.Key == it.Key) DrawFanTile(g, it, ((DownloadsFan)preview).Presence);
+                            else DrawIcon(g, it, it.Rect);
+                            if (it.Handles.Count > 0 && it.Kind != Kind.Minimized) // running indicator, like the macOS dot
+                            {
+                                float dSz = Math.Max(4f, 4.2f * Sc);
+                                float dx = it.Rect.Left + (it.Rect.Width - dSz) / 2f;
+                                float dy = pillRect.Bottom - Math.Max(6f, 6.2f * Sc);
+                                g.FillEllipse(dotShadow, dx, dy + 0.6f * Sc, dSz, dSz);
+                                g.FillEllipse(dot, dx, dy, dSz, dSz);
+                            }
+                        }
                     }
-                    if (it.Kind == Kind.Folder && preview is DownloadsFan && previewItem != null && previewItem.Key == it.Key) DrawFanTile(g, it, ((DownloadsFan)preview).Presence);
-                    else DrawIcon(g, it, it.Rect);
-                    if (it.Handles.Count > 0 && it.Kind != Kind.Minimized) // running indicator, like the macOS dot
-                        g.FillEllipse(dot, it.Rect.Left + it.Rect.Width / 2 - Px(2), pillRect.Bottom - Px(6), Px(4), Px(4));
                 }
 
                 if (dragItem != null)
@@ -1352,22 +1380,45 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
             if (hoverIndex >= 0 && hoverIndex < items.Count)
             {
                 Item it = items[hoverIndex];
-                string shown = ItemNames.Display(it.Target, it.Label);
-                SizeF size = g.MeasureString(Typography.Safe(shown), Typography.FontFor(labelFont, Typography.Safe(shown)), 400, StringFormat.GenericTypographic);
+                string shown = Typography.Safe(AppLanguage.Text(ItemNames.Display(it.Target, it.Label)));
+                Font tipFont = Typography.FontFor(labelFont, shown);
+                SizeF size = g.MeasureString(shown, tipFont, 520, StringFormat.GenericTypographic);
                 float cx = it.Rect.Left + it.Rect.Width / 2f;
-                float w = size.Width + Px(20), h = Px(24);
-                float x = Math.Max(4, Math.Min(Width - w - 4, cx - w / 2));
-                float y = it.Rect.Top - h - Px(12);
-                using (GraphicsPath lp = RoundedRect(new RectangleF(x, y, w, h), Px(Tokens.RadiusSm)))
-                using (var b = new SolidBrush(LabelFill))
+                float w = (float)Math.Ceiling(size.Width) + Px(22), h = Px(25);
+                float x = (float)Math.Round(Math.Max(4f, Math.Min(Width - w - 4f, cx - w / 2f)));
+                float y = (float)Math.Round(it.Rect.Top - h - Px(12));
+                float rTip = Px(7), arrowW = 5.5f * Sc, arrowH = 5.5f * Sc;
+                float ax = Math.Max(x + rTip + arrowW + 1f, Math.Min(x + w - rTip - arrowW - 1f, cx));
+                using (GraphicsPath tipPath = BuildTooltipPath(new RectangleF(x, y, w, h), rTip, ax, arrowW, arrowH))
+                using (GraphicsPath shPath = BuildTooltipPath(new RectangleF(x, y + 1.5f * Sc, w, h), rTip, ax, arrowW, arrowH))
+                using (var shBrush = new SolidBrush(Color.FromArgb(46, 0, 0, 0)))
+                using (var fillBrush = new SolidBrush(Color.FromArgb(216, 30, 32, 38)))
+                using (var rimPen = new Pen(Color.FromArgb(58, 255, 255, 255), 1f))
                 {
-                    g.FillPath(b, lp);
-                    // Small arrow pointing at the icon, like the macOS dock tooltip.
-                    g.FillPolygon(b, new[] { new PointF(cx - Px(6), y + h - 0.5f), new PointF(cx + Px(6), y + h - 0.5f), new PointF(cx, y + h + Px(6)) });
+                    g.FillPath(shBrush, shPath);
+                    g.FillPath(fillBrush, tipPath);
+                    g.DrawPath(rimPen, tipPath);
                 }
-                using (var tb = new SolidBrush(Color.White))
-                    g.DrawStringAA(Typography.Safe(shown), Typography.FontFor(labelFont, Typography.Safe(shown)), tb, new RectangleF(x, y, w, h), Typography.Format(StringAlignment.Center));
+                using (var tb = new SolidBrush(Color.FromArgb(250, 248, 250, 255)))
+                    g.DrawStringAA(shown, tipFont, tb, new RectangleF(x, y, w, h), Typography.Format(StringAlignment.Center));
             }
+        }
+
+        // Single closed contour for the macOS Dock tooltip capsule + bottom pointer triangle (no double-alpha seam).
+        static GraphicsPath BuildTooltipPath(RectangleF r, float radius, float arrowX, float arrowHalfW, float arrowH)
+        {
+            var p = new GraphicsPath();
+            float d = Math.Max(2f, Math.Min(radius * 2f, Math.Min(r.Width, r.Height)));
+            p.AddArc(r.Left, r.Top, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddLine(r.Right - d / 2f, r.Bottom, arrowX + arrowHalfW, r.Bottom);
+            p.AddLine(arrowX + arrowHalfW, r.Bottom, arrowX, r.Bottom + arrowH);
+            p.AddLine(arrowX, r.Bottom + arrowH, arrowX - arrowHalfW, r.Bottom);
+            p.AddLine(arrowX - arrowHalfW, r.Bottom, r.Left + d / 2f, r.Bottom);
+            p.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
         }
 
         // While a folder's fan is open its dock slot turns into a dark tile with a chevron (click it to fold the fan back);
@@ -1485,10 +1536,11 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                 if (vsync.Active) { vsync.Sleep(); animTimer.Interval = 50; if (!animTimer.Enabled) animTimer.Start(); }
                 if (!away)
                 {
+                    wasBusy = false;
+                    LayoutItems();
+                    Redraw();     // render fresh frame before showing so Windows never flashes stale content
                     Show();       // fullscreen ended: reappear, sliding up from below
                     UpdateReservation(); // a hidden window can't hold the reserved strip, so take it again now
-                    wasBusy = false;
-                    Redraw();
                 }
                 return;
             }
@@ -1977,35 +2029,86 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
-        internal bool ShouldBeVisible { get { return ShowDockOn && !AutoHideOn && !hideForApp; } }
+        internal bool ShouldBeVisible { get { return ShowDockOn && !AutoHideOn && !hideForApp && hideSpring.Value < 0.5; } }
+
+        static readonly Dictionary<IntPtr, IntPtr> unbeatableTop = new Dictionary<IntPtr, IntPtr>();
+
+        static bool IsSystemHighBandClass(string cls)
+        {
+            return cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || cls == "Progman" || cls == "WorkerW"
+                || cls == "Windows.UI.Core.CoreWindow" || cls == "XamlExplorerHostIslandWindow"
+                || cls == "ForegroundStaging" || cls == "IME" || cls == "MSCTFIME UI";
+        }
+
+        // Returns the first visible, non-cloaked foreign window above h that actually overlaps h's rectangle, or IntPtr.Zero.
+        static IntPtr FindOverlappingForeignAbove(IntPtr h)
+        {
+            Win32.RECT myR;
+            if (!NativeMethods.GetWindowRect(h, out myR) || myR.Right <= myR.Left || myR.Bottom <= myR.Top) return IntPtr.Zero;
+            uint selfPid = (uint)Process.GetCurrentProcess().Id;
+            IntPtr cur = NativeMethods.GetWindow(h, 3); // GW_HWNDPREV
+            var cls = new StringBuilder(64);
+            int steps = 0;
+            while (cur != IntPtr.Zero && steps++ < 64)
+            {
+                if (NativeMethods.IsWindowVisible(cur))
+                {
+                    uint pid;
+                    NativeMethods.GetWindowThreadProcessId(cur, out pid);
+                    if (pid != 0 && pid != selfPid)
+                    {
+                        int cloaked;
+                        if (NativeMethods.DwmGetWindowAttribute(cur, 14, out cloaked, 4) == 0 && cloaked != 0)
+                        {
+                            cur = NativeMethods.GetWindow(cur, 3);
+                            continue;
+                        }
+                        cls.Length = 0;
+                        NativeMethods.GetClassName(cur, cls, cls.Capacity);
+                        if (!IsSystemHighBandClass(cls.ToString()))
+                        {
+                            Win32.RECT or;
+                            if (NativeMethods.GetWindowRect(cur, out or) && or.Right > or.Left && or.Bottom > or.Top)
+                            {
+                                bool overlaps = or.Left < myR.Right && or.Right > myR.Left && or.Top < myR.Bottom && or.Bottom > myR.Top;
+                                if (overlaps) return cur;
+                            }
+                        }
+                    }
+                }
+                cur = NativeMethods.GetWindow(cur, 3);
+            }
+            return IntPtr.Zero;
+        }
 
         // Puts a window back above every other window without moving or activating it.
-        // Skips SetWindowPos whenever only MacDock's own windows sit above it, preventing the 2 s watchdog
-        // from reshuffling Dock / TopBar / Island + LiveBlur Z-order and causing DWM blur flashes.
+        // Skips SetWindowPos whenever no overlapping foreign window sits above it (or only an unbeatable higher Z-band
+        // system/UIAccess window does), and raises host + LiveBlur atomically to prevent DWM blur flashes.
         internal static void KeepOnTop(Form f)
         {
             if (f == null || !f.IsHandleCreated) return;
             if (!f.Visible) return;
             IntPtr h = f.Handle;
+            IntPtr blocker = IntPtr.Zero;
             if ((NativeMethods.GetWindowLong(h, -20) & 0x8) != 0) // already WS_EX_TOPMOST
             {
-                uint selfPid = (uint)Process.GetCurrentProcess().Id;
-                bool foreignAbove = false;
-                IntPtr cur = NativeMethods.GetWindow(h, 3); // GW_HWNDPREV
-                int steps = 0;
-                while (cur != IntPtr.Zero && steps++ < 64)
+                blocker = FindOverlappingForeignAbove(h);
+                if (blocker == IntPtr.Zero)
                 {
-                    if (NativeMethods.IsWindowVisible(cur))
-                    {
-                        uint pid;
-                        NativeMethods.GetWindowThreadProcessId(cur, out pid);
-                        if (pid != 0 && pid != selfPid) { foreignAbove = true; break; }
-                    }
-                    cur = NativeMethods.GetWindow(cur, 3);
+                    unbeatableTop.Remove(h);
+                    return;
                 }
-                if (!foreignAbove) return;
+                IntPtr prevUnbeatable;
+                if (unbeatableTop.TryGetValue(h, out prevUnbeatable) && prevUnbeatable == blocker)
+                    return; // higher Z-band (e.g. UIAccess / system overlay): SetWindowPos cannot beat it, don't churn Z-order
             }
-            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0200); // NOMOVE|NOSIZE|NOACTIVATE|NOOWNERZORDER
+            if (!LiveBlur.RaiseAtomic(h))
+                SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 | 0x0200); // NOMOVE|NOSIZE|NOACTIVATE|NOOWNERZORDER
+            if (blocker != IntPtr.Zero)
+            {
+                if (FindOverlappingForeignAbove(h) == blocker) unbeatableTop[h] = blocker;
+                else unbeatableTop.Remove(h);
+            }
         }
 
         // After sleep, unlock or a display change: re-place the dock, hide the taskbar again and redraw.
@@ -2047,18 +2150,20 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         void CarryPicture(Rectangle to)
         {
             if (surface == null || !IsHandleCreated || !Visible || surface.Width != Width || surface.Height != Height) return;
+            int dx = Left - to.Left;
             var next = new Surface(to.Width, to.Height);
             using (Graphics g = next.Begin())
             {
                 g.CompositingMode = CompositingMode.SourceCopy;
-                g.DrawImage(surface.Bitmap, new Rectangle(Left - to.Left, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
+                g.DrawImage(surface.Bitmap, new Rectangle(dx, 0, Width, Height), 0, 0, Width, Height, GraphicsUnit.Pixel);
             }
-            RectangleF glass = pillRect; glass.Offset(Left - to.Left, (float)(hideSpring.Value * HideDistance));
-            LiveBlur.Set(this, new GlassShape(RectangleF.Inflate(glass, -0.5f, -0.5f), PillRadius));
-            LiveBlur.Wide(this);
+            RectangleF glass = pillRect; glass.Offset(dx, (float)(hideSpring.Value * HideDistance));
             surface.Dispose();
             surface = next;
+            // Move the layered window first, then update LiveBlur's wide offset + shape in a single compositor commit
+            // so the blur never jumps sideways for one frame under the old window Left.
             surface.Present(Handle, to.Left, to.Top);
+            LiveBlur.SetWideAt(this, to.Left, new GlassShape(RectangleF.Inflate(glass, -0.5f, -0.5f), PillRadius));
         }
 
         // ---------- items ----------
@@ -2172,9 +2277,9 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     foreach (IntPtr h in tiles.OrderBy(MinimizedDock.Order).ToList())
                         {
                             Item owner = list.FirstOrDefault(x => x.Kind == Kind.App && x.Handles.Contains(h));
-                            var ttl = new System.Text.StringBuilder(256); Win32.GetWindowText(h, ttl, ttl.Capacity);
+                            string ttl = WinUtil.TitleOf(h);
                             var mi = new Item { Kind = Kind.Minimized, Section = 3, Target = "min|" + h.ToInt64(), Handles = new List<IntPtr> { h },
-                                Label = ttl.Length > 0 ? ttl.ToString() : (owner != null ? owner.Label : "Window") };
+                                Label = ttl.Length > 0 ? ttl : (owner != null ? owner.Label : "Window") };
                             mi.Icon = MinimizedDock.Tile(h, owner != null ? owner.Icon : null) ?? Logo();
                             list.Add(mi);
                         }
@@ -2205,9 +2310,17 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     it.RefocusAt = old.RefocusAt;
                     it.RestUntil = old.RestUntil;
                     it.Shift = old.Shift;
+                    if (old.ScaledFrom == it.Icon && old.Scaled != null)
+                    {
+                        it.Scaled = old.Scaled;
+                        it.ScaledFrom = old.ScaledFrom;
+                    }
                 }
             }
 
+            List<Item> prevItems = items;
+            Rectangle prevBounds = Bounds;
+            RectangleF prevPill = pillRect;
             var oldX = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
             foreach (Item old in items) oldX[old.Key] = Left + old.Rect.Left; // on-screen position before the change
 
@@ -2230,7 +2343,24 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                     if (Math.Abs(d) > 0.5f) { it.Shift.Value += d; slid = true; }
                 }
             if (slid) { LayoutItems(); animTimer.Interval = 16; if (!animTimer.Enabled) animTimer.Start(); }
-            Program.Mark = "RebuildItems:redraw"; Redraw();
+            bool visualChanged = surface == null || slid || Bounds != prevBounds || pillRect != prevPill || prevItems.Count != list.Count;
+            if (!visualChanged)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Item a = prevItems[i], b = list[i];
+                    if (!string.Equals(a.Key, b.Key, StringComparison.OrdinalIgnoreCase)
+                        || !ReferenceEquals(a.Icon, b.Icon)
+                        || (a.Handles.Count > 0) != (b.Handles.Count > 0)
+                        || a.SepBefore != b.SepBefore
+                        || !string.Equals(a.Label, b.Label, StringComparison.Ordinal))
+                    {
+                        visualChanged = true;
+                        break;
+                    }
+                }
+            }
+            if (visualChanged) { Program.Mark = "RebuildItems:redraw"; Redraw(); }
             Program.Mark = "idle (after RebuildItems)";
         }
 
@@ -3146,9 +3276,9 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
             menu.launchpadGlass = true;
             Rectangle area = Screen.FromPoint(screenAt).Bounds;
             int pillTop = Top + (int)Math.Round(pillRect.Top);
-            int clearTop = pillTop; // clear the hover title label (drawn 36px above the icon) with a gap
-            if (it != null) clearTop = Math.Min(clearTop, Top + (int)Math.Round(it.Rect.Top) - 36);
-            menu.Top = Math.Max(area.Top + 4, clearTop - menu.Height - 8);
+            int clearTop = pillTop; // clear the hover title label (drawn Px(36) above the icon) with a DPI-scaled gap
+            if (it != null) clearTop = Math.Min(clearTop, Top + (int)Math.Round(it.Rect.Top) - Px(38));
+            menu.Top = Math.Max(area.Top + 4, clearTop - menu.Height - Px(8));
             popup = menu;
             menu.Show();
         }
@@ -3360,6 +3490,8 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
         {
             if (disposing)
             {
+                DeskWidgets.Stop();
+                MinimizedDock.Stop();
                 StageManager.Stop();
                 Genie.Uninstall();
                 WindowTheme.Uninstall();
@@ -4140,7 +4272,7 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
         internal static Dictionary<string, List<IntPtr>> EnumerateRunningWindows()
         {
             var result = new Dictionary<string, List<IntPtr>>(StringComparer.OrdinalIgnoreCase);
-            var pathByPid = PathCache; // persists across refreshes; MainModule lookups are the expensive part
+            var seenPids = new HashSet<uint>();
             uint self;
             using (Process me = Process.GetCurrentProcess()) self = (uint)me.Id;
             var className = new StringBuilder(256);
@@ -4203,10 +4335,13 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                     }
                     if (childPid != 0) pid = childPid;
                 }
-                if (!pathByPid.TryGetValue(pid, out exe) || exe == null)
+                seenPids.Add(pid);
+                exe = null;
+                lock (PathCache) PathCache.TryGetValue(pid, out exe);
+                if (exe == null)
                 {
                     exe = ProcessPath(pid);
-                    if (exe != null) pathByPid[pid] = exe; // a failed lookup (elevated / protected process) is retried next refresh
+                    if (exe != null) lock (PathCache) PathCache[pid] = exe; // a failed lookup (elevated / protected process) is retried next refresh
                 }
                 if (exe == null) exe = "elevated:" + cls; // access denied: still list the window, grouped by class
                 // A pending UAC prompt waits as this minimized window until its taskbar button is clicked. The dock hides the
@@ -4248,6 +4383,26 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                 handles.Add(hWnd);
                 return true;
             }, IntPtr.Zero);
+
+            // Evict exited PIDs and closed UWP frame handles so caches never leak or misgroup reused PIDs/HWNDs.
+            lock (PathCache)
+            {
+                if (PathCache.Count > seenPids.Count)
+                {
+                    var deadPids = new List<uint>();
+                    foreach (uint p in PathCache.Keys) if (!seenPids.Contains(p)) deadPids.Add(p);
+                    foreach (uint p in deadPids) PathCache.Remove(p);
+                }
+            }
+            lock (FramePid)
+            {
+                if (FramePid.Count > 16)
+                {
+                    var deadFrames = new List<IntPtr>();
+                    foreach (IntPtr fh in FramePid.Keys) if (!NativeMethods.IsWindow(fh)) deadFrames.Add(fh);
+                    foreach (IntPtr fh in deadFrames) FramePid.Remove(fh);
+                }
+            }
 
             return result;
         }

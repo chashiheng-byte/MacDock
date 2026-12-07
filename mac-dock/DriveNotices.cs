@@ -30,19 +30,42 @@ namespace MacDock
         static Timer timer;
         static bool busy;
         static readonly HashSet<IntPtr> shown = new HashSet<IntPtr>(); // pop-ups a banner stands in for
+        static readonly HashSet<int> drivePids = new HashSet<int>();
+        static int lastPidCheck = Environment.TickCount - 10000;
+
+        static bool RefreshDrivePids()
+        {
+            int now = Environment.TickCount;
+            if (unchecked(now - lastPidCheck) >= 5000)
+            {
+                lastPidCheck = now;
+                drivePids.Clear();
+                try
+                {
+                    Process[] ps = Process.GetProcessesByName("GoogleDriveFS");
+                    for (int i = 0; i < ps.Length; i++)
+                    {
+                        using (Process p = ps[i]) { try { drivePids.Add(p.Id); } catch { } }
+                    }
+                }
+                catch { }
+            }
+            return drivePids.Count > 0;
+        }
 
         // UI thread.
         public static void Start()
         {
             if (timer != null) return;
-            timer = new Timer { Interval = 700 };
+            timer = new Timer { Interval = 1000 };
             timer.Tick += (s, e) => Look();
             timer.Start();
         }
 
         static void Look()
         {
-            if (busy || !ToastMirror.On || !IslandRules.Allows("notif")) return;
+            if (busy || Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet || !ToastMirror.On || !IslandRules.Allows("notif")) return;
+            if (!RefreshDrivePids()) return;
             shown.RemoveWhere(h => !IsWindow(h) || !IsWindowVisible(h));
             IntPtr popup = Find(IntPtr.Zero);
             while (popup != IntPtr.Zero && shown.Contains(popup)) popup = Find(popup);
@@ -84,8 +107,10 @@ namespace MacDock
             for (IntPtr h = FindWindowEx(IntPtr.Zero, after, null, null); h != IntPtr.Zero; h = FindWindowEx(IntPtr.Zero, h, null, null))
             {
                 if (!IsWindowVisible(h)) continue;
+                int pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (!drivePids.Contains(pid)) continue;
                 bool page = false;
-                // Only a direct look at child titles: cheap, and no message is sent to hung apps.
                 EnumChildWindows(h, (c, l) =>
                 {
                     var s = new StringBuilder(32);

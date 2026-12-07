@@ -696,9 +696,11 @@ namespace MacDock
             }
             else Say(g, shown.BackLabel, Caption, A(shown.Tint, a), back, StringAlignment.Center);
             AddRoundHit(Rectangle.Round(back), () => shown.Back());
-            float tw = Math.Min(p.Width - 220 * Ds, g.MeasureString(shown.Title, Row).Width + 4), x = p.Left + (p.Width - tw) / 2 + (shown.Symbol == null ? 0 : 9 * Ds);
+            string locTitle = Typography.Safe(AppLanguage.Text(shown.Title ?? ""));
+            Font titleFont = Typography.FontFor(Row, locTitle);
+            float tw = Math.Min(p.Width - 220 * Ds, g.MeasureString(locTitle, titleFont).Width + 4), x = p.Left + (p.Width - tw) / 2 + (shown.Symbol == null ? 0 : 9 * Ds);
             if (shown.Symbol != null) IslandSharp.Stack(g, shown.Symbol, x - 12 * Ds, cy, 0.65f * Ds, A(shown.Tint, a));
-            Say(g, shown.Title, Row, A(Color.White, a), new RectangleF(x, back.Top, tw + 8, back.Height));
+            Say(g, locTitle, Row, A(Color.White, a), new RectangleF(x, back.Top, tw + 8, back.Height));
             if (shown.ActionLabel != null)
             {
                 var r = new RectangleF(p.Right - 18 - 74 * Ds, back.Top, 74 * Ds, back.Height);

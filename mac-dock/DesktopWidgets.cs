@@ -52,10 +52,12 @@ namespace MacDock
         delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int obj, int child, uint thread, uint time);
         delegate bool EnumProc(IntPtr h, IntPtr l);
         [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+        [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr l);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
         [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int index);
@@ -67,6 +69,8 @@ namespace MacDock
         static readonly List<DeskWindow> windows = new List<DeskWindow>();
         static System.Windows.Forms.Timer tick;
         static WinEventProc foreground; // kept alive for the hook
+        static IntPtr fgHook;
+        static bool stopped;
         static IntPtr desk;
         static string screens;
         static int ticks;
@@ -98,11 +102,19 @@ namespace MacDock
             Arrange();
             foreach (DeskItem i in file.Widgets) Open(i, false);
             tick = new System.Windows.Forms.Timer { Interval = 250 };
-            tick.Tick += (s, e) => { if (PcGame.Quiet) return; try { Tick(); } catch (Exception ex) { Program.Log("Desktop widgets: " + ex); } };
+            tick.Tick += (s, e) => { if (stopped || PcGame.Quiet || Fullscreen.Active || Fullscreen.Exclusive()) return; try { Tick(); } catch (Exception ex) { Program.Log("Desktop widgets: " + ex); } };
             tick.Start();
-            foreground = (h, ev, w, o, c, t, ms) => { try { SettleAll(); } catch (Exception ex) { Program.Log(ex); } };
-            SetWinEventHook(3, 3, IntPtr.Zero, foreground, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND, out of context
+            foreground = (h, ev, w, o, c, t, ms) => { if (stopped || PcGame.Quiet || Fullscreen.Active || Fullscreen.Exclusive()) return; try { SettleAll(); } catch (Exception ex) { Program.Log(ex); } };
+            fgHook = SetWinEventHook(3, 3, IntPtr.Zero, foreground, 0, 0, 0); // EVENT_SYSTEM_FOREGROUND, out of context
             Program.Log("Desktop widgets: " + file.Widgets.Count + " shown");
+        }
+
+        public static void Stop()
+        {
+            stopped = true;
+            if (tick != null) { try { tick.Stop(); tick.Dispose(); } catch { } tick = null; }
+            if (fgHook != IntPtr.Zero) { try { UnhookWinEvent(fgHook); } catch { } fgHook = IntPtr.Zero; }
+            windows.Clear();
         }
 
         static void Load()
@@ -302,23 +314,29 @@ namespace MacDock
 
         static void Tick()
         {
+            if (stopped) return;
             ticks++;
             if (ticks % 4 == 0)
             {
                 string now = ScreenKey();
-                if (now != screens) { screens = now; DeskExpand.Shut(); Arrange(); foreach (DeskWindow w in windows) w.Place(); }
+                if (now != screens) { screens = now; DeskExpand.Shut(); Arrange(); foreach (DeskWindow w in windows.ToArray()) if (w != null && !w.IsDisposed && !w.Disposing) w.Place(); }
             }
             if (Hidden) { Trigger(); return; }
             SettleAll();
             if (ticks % 2 == 0)
             {
                 if (ticks % 4 == 0) DeskArt.Feed(windows, ticks / 4);
-                foreach (DeskWindow w in windows) { if (ticks % 40 == 0) w.SmartTurn(); w.Refresh(false); }
+                foreach (DeskWindow w in windows.ToArray())
+                {
+                    if (w == null || w.IsDisposed || w.Disposing || !w.IsHandleCreated) continue;
+                    if (ticks % 40 == 0) w.SmartTurn();
+                    w.Refresh(false);
+                }
             }
             Trigger();
         }
 
-        public static void Restyle() { foreach (DeskWindow w in windows.ToArray()) w.Refresh(false); }
+        public static void Restyle() { foreach (DeskWindow w in windows.ToArray()) if (w != null && !w.IsDisposed && !w.Disposing) w.Refresh(false); }
 
         // ---------- z-order: above the wallpaper and icons, below every app window ----------
 
@@ -360,7 +378,18 @@ namespace MacDock
             return c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd" && c != "Shell_SecondaryTrayWnd";
         }
 
-        static void SettleAll() { if (Hidden) return; foreach (DeskWindow w in windows) Settle(w.Handle); }
+        static void SettleAll()
+        {
+            if (stopped || Hidden || windows.Count == 0) return;
+            for (int i = windows.Count - 1; i >= 0; i--)
+            {
+                DeskWindow w = windows[i];
+                if (w == null || w.IsDisposed || w.Disposing) { windows.RemoveAt(i); continue; }
+                if (!w.IsHandleCreated) continue;
+                IntPtr h = w.Handle;
+                if (h != IntPtr.Zero && IsWindow(h)) Settle(h);
+            }
+        }
         public static void SettleOne(IntPtr h) { Settle(h); }
 
         static void Settle(IntPtr me)
@@ -744,6 +773,7 @@ namespace MacDock
 
         protected override void Dispose(bool disposing)
         {
+            DeskWidgets.Windows.Remove(this);
             if (disposing)
             {
                 frames.Dispose();

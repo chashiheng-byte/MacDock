@@ -48,6 +48,43 @@ namespace MacDock
         [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driverType, IntPtr software, int flags, IntPtr levels, int count, int sdk, out IntPtr device, out int level, out IntPtr context);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+
+        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        const uint SWP_STACK = 0x0010 | 0x0002 | 0x0001; // SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE
+
+        static bool IsStackedBelow(IntPtr h, IntPtr above)
+        {
+            if (h == IntPtr.Zero || above == IntPtr.Zero || !IsWindow(above)) return true;
+            IntPtr cur = GetWindow(h, 3); // GW_HWNDPREV
+            for (int guard = 0; cur != IntPtr.Zero && guard < 512; guard++)
+            {
+                if (cur == above) return true;
+                cur = GetWindow(cur, 3);
+            }
+            return false;
+        }
+
+        static bool StackWindow(IntPtr hwnd, IntPtr under, bool wantTopmost, bool verifyAnchor)
+        {
+            bool isTopmost = (GetWindowLong(hwnd, -20) & 0x8) != 0;
+            bool specific = under != IntPtr.Zero && under != HWND_TOPMOST && under != HWND_NOTOPMOST;
+            if (wantTopmost)
+            {
+                if (!isTopmost || !specific) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_STACK);
+                if (specific) SetWindowPos(hwnd, under, 0, 0, 0, 0, SWP_STACK);
+            }
+            else
+            {
+                if (isTopmost || !specific) SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_STACK);
+                if (specific) SetWindowPos(hwnd, under, 0, 0, 0, 0, SWP_STACK);
+            }
+            if (verifyAnchor && specific) return IsStackedBelow(hwnd, under);
+            return true;
+        }
 
         // Every strip costs the compositor work each frame: on a 1920x1080 120 Hz screen 340 strips gave about 75 frames a
         // second and 163 about 115, while up to 130 held 120. Trapezoid strips keep the sides smooth with 100.
@@ -175,8 +212,9 @@ namespace MacDock
 
         // Uploads the copy, builds the strips in their first positions and starts the flight (stacked just below 'under').
         // pixels is premultiplied BGRA of rest's size; rest and icon are in screen coordinates.
+        // Returns false if the compositor window could not be stacked strictly below a required covering window (e.g. UIPI).
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public void Fly(IntPtr pixels, object copy, Rectangle bounds, Rectangle rest, Point icon, double iconSize, bool minimizing, string style, double ms, IntPtr under)
+        public bool Fly(IntPtr pixels, object copy, Rectangle bounds, Rectangle rest, Point icon, double iconSize, bool minimizing, string style, double ms, IntPtr under, bool topmost = true, bool verifyAnchor = false)
         {
             if (bounds != screen)
             {
@@ -293,11 +331,16 @@ namespace MacDock
                 s.Visual.StartAnimation("Opacity", fade);
             }
 
+            if (!StackWindow(window.Handle, under, topmost, verifyAnchor))
+            {
+                Hide();
+                return false;
+            }
             root.IsVisible = true;
-            SetWindowPos(window.Handle, under, 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001);
             Cloak(false);
             int mine = flight;
             compositor.RequestCommitAsync().Completed = (a, status) => committed = mine;
+            return true;
         }
 
         // The matrix that maps strip i's rectangle onto its trapezoid between the row lines i and i + 1; its fourth column
@@ -409,8 +452,9 @@ namespace MacDock
             s.Visual.Scale = Vector3.One;
             s.Visual.CenterPoint = Vector3.Zero;
             s.Visual.Opacity = 1;
+            bool wantTopmost = under == HWND_TOPMOST || (under != IntPtr.Zero && under != HWND_NOTOPMOST && (GetWindowLong(under, -20) & 0x8) != 0);
+            StackWindow(window.Handle, under, wantTopmost, false);
             root.IsVisible = true;
-            SetWindowPos(window.Handle, under, 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001);
             Cloak(false);
             int mine = flight;
             compositor.RequestCommitAsync().Completed = (a, status) => committed = mine;

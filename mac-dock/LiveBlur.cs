@@ -36,6 +36,9 @@ namespace MacDock
         [DllImport("CoreMessaging.dll")] static extern int CreateDispatcherQueueController(DispatcherQueueOptions options, out IntPtr controller);
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern IntPtr BeginDeferWindowPos(int count);
+        [DllImport("user32.dll")] static extern IntPtr DeferWindowPos(IntPtr hdwp, IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern bool EndDeferWindowPos(IntPtr hdwp);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
@@ -43,7 +46,7 @@ namespace MacDock
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct OsVersion { public int Size, Major, Minor, Build, Platform; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Pack; }
 
-        const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80;
+        const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40, SWP_HIDEWINDOW = 0x80, SWP_NOOWNERZORDER = 0x200;
 
         static readonly Dictionary<IntPtr, Pane> panes = new Dictionary<IntPtr, Pane>(); // UI thread only
         static Timer watch;
@@ -162,6 +165,41 @@ namespace MacDock
             if (host == null || !host.IsHandleCreated || !panes.TryGetValue(host.Handle, out p) || p.Wide) return;
             p.Wide = true;
             try { p.Sync(); } catch (Exception ex) { Fail(ex); }
+        }
+
+        // Updates a Wide host's blur shape and horizontal offset in a single compositor commit so resizing/re-centering
+        // the Dock never flashes a misaligned blur frame between Shapes() and Sync().
+        public static void SetWideAt(Control host, int hostLeft, GlassShape shape)
+        {
+            if (host == null || host.IsDisposed || !host.IsHandleCreated) return;
+            try
+            {
+                Pane p;
+                if (!panes.TryGetValue(host.Handle, out p))
+                {
+                    if (!On || System.Threading.Thread.CurrentThread.ManagedThreadId != uiThread) return;
+                    p = new Pane(host.Handle);
+                    p.Wide = true;
+                    panes[host.Handle] = p;
+                }
+                else
+                {
+                    p.Wide = true;
+                }
+                p.UpdateWide(hostLeft, new[] { shape });
+                p.Sync();
+            }
+            catch (Exception ex) { Fail(ex); }
+        }
+
+        // Raises a host window and its companion blur window to HWND_TOPMOST together in one atomic DeferWindowPos
+        // transaction so high-refresh displays never compose a torn frame where the host detaches from its backdrop.
+        public static bool RaiseAtomic(IntPtr host)
+        {
+            if (host == IntPtr.Zero || System.Threading.Thread.CurrentThread.ManagedThreadId != uiThread) return false;
+            Pane p;
+            if (!panes.TryGetValue(host, out p)) return false;
+            return p.RaiseWithHost();
         }
 
         static readonly HashSet<IntPtr> hidden = new HashSet<IntPtr>();
@@ -306,11 +344,63 @@ namespace MacDock
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
+            public void UpdateWide(int hostLeft, IList<GlassShape> shapes)
+            {
+                RECT r;
+                if (GetWindowRect(host, out r) && r.Right > r.Left)
+                {
+                    var probe = Rectangle.FromLTRB(hostLeft, r.Top, hostLeft + (r.Right - r.Left), r.Bottom);
+                    Rectangle display = Screen.FromRectangle(probe).Bounds;
+                    int nextAcross = hostLeft - display.X;
+                    bool offsetChanged = nextAcross != across || slid != 0;
+                    if (offsetChanged)
+                    {
+                        slid = 0; across = nextAcross;
+                        ((ContainerVisual)root).Offset = new Vector3(across, tDy, 0);
+                    }
+                    bool same = shapes.Count == last.Length;
+                    for (int i = 0; same && i < last.Length; i++) same = shapes[i].Rect == last[i].Rect && shapes[i].Radius == last[i].Radius;
+                    if (!same) Shapes(shapes);
+                    else if (offsetChanged) ((Compositor)compositor).RequestCommitAsync();
+                    return;
+                }
+                Shapes(shapes);
+            }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
             void Slide(int by, int sideways)
             {
                 if (by == slid && sideways == across) return;
                 slid = by; across = sideways;
                 ((ContainerVisual)root).Offset = new Vector3(across, tDy + slid, 0);
+                if (Wide) ((Compositor)compositor).RequestCommitAsync();
+            }
+
+            public bool RaiseWithHost()
+            {
+                if (gone || !shown || window.Handle == IntPtr.Zero) return false;
+                IntPtr hdwp = BeginDeferWindowPos(2);
+                if (hdwp == IntPtr.Zero) return false;
+                uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                hdwp = DeferWindowPos(hdwp, host, new IntPtr(-1), 0, 0, 0, 0, flags);
+                if (hdwp != IntPtr.Zero)
+                    hdwp = DeferWindowPos(hdwp, window.Handle, host, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if (hdwp == IntPtr.Zero) return false;
+                return EndDeferWindowPos(hdwp);
+            }
+
+            bool IsDirectlyBelowHost()
+            {
+                IntPtr cur = GetWindow(host, 2); // GW_HWNDNEXT
+                int steps = 0;
+                while (cur != IntPtr.Zero && steps++ < 32)
+                {
+                    if (cur == window.Handle) return true;
+                    // Hidden helper windows between host and blur do not interfere with DWM composition.
+                    if (IsWindowVisible(cur)) return false;
+                    cur = GetWindow(cur, 2);
+                }
+                return false;
             }
 
             [MethodImpl(MethodImplOptions.NoInlining)]
@@ -342,10 +432,15 @@ namespace MacDock
                     }
                     else if (Home.HasValue && r.Left == Home.Value.X) { Slide(r.Top - Home.Value.Y, 0); at.Y = Home.Value.Y; }
                     else Slide(0, 0);
-                    bool below = GetWindow(host, 2) == window.Handle; // GW_HWNDNEXT
-                    if (shown && below && at == placed) return;
-                    // "after the host" puts it directly below, in the same (topmost or normal) layer.
-                    SetWindowPos(window.Handle, host, at.X, at.Y, at.Width, at.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    bool below = IsDirectlyBelowHost();
+                    bool sameRect = at == placed;
+                    if (shown && below && sameRect) return;
+                    // Apply minimal SWP flags so Z-order fixes never re-emit SWP_SHOWWINDOW or geometry churn.
+                    uint swpFlags = SWP_NOACTIVATE;
+                    if (!shown) swpFlags |= SWP_SHOWWINDOW;
+                    if (shown && sameRect) swpFlags |= SWP_NOMOVE | SWP_NOSIZE;
+                    if (shown && below) swpFlags |= SWP_NOZORDER;
+                    SetWindowPos(window.Handle, host, at.X, at.Y, at.Width, at.Height, swpFlags);
                     shown = true;
                     placed = at;
                 }

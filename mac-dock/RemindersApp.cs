@@ -439,8 +439,8 @@ namespace MacDock
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            SendMessage(entry.Handle, 0x1501, (IntPtr)1, "New Reminder, e.g. “Call Sam tomorrow 5pm”"); // EM_SETCUEBANNER
-            SendMessage(search.Handle, 0x1501, (IntPtr)1, "Search");
+            SendMessage(entry.Handle, 0x1501, (IntPtr)1, AppLanguage.Text("New Reminder, e.g. “Call Sam tomorrow 5pm”")); // EM_SETCUEBANNER
+            SendMessage(search.Handle, 0x1501, (IntPtr)1, AppLanguage.Text("Search"));
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

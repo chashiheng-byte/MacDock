@@ -83,7 +83,7 @@ namespace MacDock
         // without needing to click the chevron first. Only runs silently on Windows 11.
         public static void AutoRefreshIfNeeded()
         {
-            if (scanning || !CanSilentScan) return;
+            if (scanning || !CanSilentScan || Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet) return;
             if (!BarOn && !Arrow) return;
             if (lastScanUtc != DateTime.MinValue && (DateTime.UtcNow - lastScanUtc).TotalSeconds < 3.5) return;
             Scan(null);
@@ -1319,6 +1319,48 @@ namespace MacDock
         }
 
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Win32.RECT r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder sb, int max);
+
+        static bool IsRestorableHiddenMainWindow(IntPtr h, int ex)
+        {
+            const int WS_CHILD = 0x40000000;
+            const int WS_DISABLED = 0x08000000;
+            const int WS_CAPTION = 0x00C00000;
+            const int WS_SYSMENU = 0x00080000;
+            const int WS_THICKFRAME = 0x00040000;
+            const int WS_MINIMIZEBOX = 0x00020000;
+            const int WS_EX_APPWINDOW = 0x00040000;
+            const int WS_EX_NOACTIVATE = 0x08000000;
+
+            if ((ex & WS_EX_NOACTIVATE) != 0) return false;
+            int style = GetWindowLong(h, -16);
+            if ((style & (WS_CHILD | WS_DISABLED)) != 0) return false;
+            bool looksLikeAppWindow = (ex & WS_EX_APPWINDOW) != 0
+                || (style & WS_CAPTION) == WS_CAPTION
+                || (style & (WS_THICKFRAME | WS_MINIMIZEBOX | WS_SYSMENU)) != 0;
+            if (!looksLikeAppWindow) return false;
+
+            var clsSb = new System.Text.StringBuilder(128);
+            GetClassName(h, clsSb, clsSb.Capacity);
+            string cls = clsSb.ToString();
+            if (cls == "MS_WebcheckMonitor" || cls == "IME" || cls == "MSCTFIME UI"
+                || cls == "CicMarshalWndClass" || cls == "OleMainThreadWndClass"
+                || cls == "GDI+ Hook Window Class" || cls == "BroadcastEventWindow"
+                || cls == "Message" || cls == "WorkerW" || cls == "Progman")
+                return false;
+
+            int len = GetWindowTextLength(h);
+            if (len <= 0) return false;
+            var titleSb = new System.Text.StringBuilder(Math.Min(len + 1, 256));
+            GetWindowText(h, titleSb, titleSb.Capacity);
+            string title = titleSb.ToString();
+            if (title == "MS_WebcheckMonitor" || title == "Default IME" || title == "M"
+                || title.StartsWith("GDI+ Window", StringComparison.OrdinalIgnoreCase)
+                || title.StartsWith("BroadcastEventWindow", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            return true;
+        }
 
         // Wakes an already-running tray-resident app (e.g. Weixin / WeChat closed to tray) instead of launching
         // a duplicate login instance. Returns false if the app is not currently running so the caller launches it.
@@ -1326,7 +1368,7 @@ namespace MacDock
         {
             try
             {
-                string raw = targetOrExe ?? "";
+                string raw = Environment.ExpandEnvironmentVariables(targetOrExe ?? "");
                 if (raw.StartsWith(Pwa.AppsFolder, StringComparison.OrdinalIgnoreCase))
                     raw = raw.Substring(Pwa.AppsFolder.Length);
                 string exe = null;
@@ -1342,9 +1384,17 @@ namespace MacDock
                 string proc = string.IsNullOrEmpty(exe) ? "" : Path.GetFileNameWithoutExtension(exe);
                 string normProc = Norm(proc);
                 string normLabel = Norm(label);
+                // System hosts (especially explorer.exe) are always running in the background and own hidden
+                // internal windows such as MS_WebcheckMonitor; never try to "wake" them as tray apps.
+                if (IsSystemHostProcess(normProc)) return false;
 
                 var candidateProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                if (!string.IsNullOrEmpty(proc)) candidateProcs.Add(proc);
+                if (!string.IsNullOrEmpty(proc) && !IsSystemHostProcess(normProc)) candidateProcs.Add(proc);
+                if (!string.IsNullOrEmpty(label))
+                {
+                    string trimmed = label.Trim();
+                    if (trimmed.Length >= 2 && trimmed.IndexOf(' ') < 0 && !IsSystemHostProcess(Norm(trimmed))) candidateProcs.Add(trimmed);
+                }
                 if (string.Equals(normProc, "weixin", StringComparison.OrdinalIgnoreCase) || string.Equals(normProc, "wechat", StringComparison.OrdinalIgnoreCase) || (label != null && label.IndexOf("微信", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     candidateProcs.Add("Weixin");
@@ -1354,13 +1404,13 @@ namespace MacDock
                 {
                     bool hit = (!string.IsNullOrEmpty(label) && label.IndexOf(kv.Key, StringComparison.OrdinalIgnoreCase) >= 0)
                         || kv.Value.Any(v => string.Equals(Norm(v), normProc, StringComparison.OrdinalIgnoreCase));
-                    if (hit) foreach (string v in kv.Value) candidateProcs.Add(v);
+                    if (hit) foreach (string v in kv.Value) if (!IsSystemHostProcess(Norm(v))) candidateProcs.Add(v);
                 }
 
                 var pids = new HashSet<uint>();
                 foreach (string name in candidateProcs)
                 {
-                    if (string.IsNullOrEmpty(name)) continue;
+                    if (string.IsNullOrEmpty(name) || IsSystemHostProcess(Norm(name))) continue;
                     try
                     {
                         Process[] ps = Process.GetProcessesByName(name);
@@ -1374,8 +1424,9 @@ namespace MacDock
                 }
                 if (pids.Count == 0) return false;
 
-                // 1) If a visible main window already exists, focus it immediately.
+                // 1) If a visible (including minimized) main window already exists, focus/restore it immediately.
                 IntPtr visibleMain = IntPtr.Zero;
+                IntPtr minimizedMain = IntPtr.Zero;
                 IntPtr hiddenMain = IntPtr.Zero;
                 EnumWindows((h, l) =>
                 {
@@ -1388,12 +1439,20 @@ namespace MacDock
                     Win32.RECT wr;
                     if (!GetWindowRect(h, out wr)) return true;
                     int ww = wr.Right - wr.Left, wh = wr.Bottom - wr.Top;
-                    if (IsWindowVisible(h) && GetWindowTextLength(h) > 0 && ww > 200 && wh > 150)
+                    if (IsWindowVisible(h) && GetWindowTextLength(h) > 0)
                     {
-                        visibleMain = h;
-                        return false;
+                        if (NativeMethods.IsIconic(h))
+                        {
+                            if (minimizedMain == IntPtr.Zero) minimizedMain = h;
+                            return true;
+                        }
+                        if (ww > 200 && wh > 150)
+                        {
+                            visibleMain = h;
+                            return false;
+                        }
                     }
-                    if (hiddenMain == IntPtr.Zero && !IsWindowVisible(h) && GetWindowTextLength(h) > 0 && ww > 280 && wh > 220)
+                    if (hiddenMain == IntPtr.Zero && !IsWindowVisible(h) && ww > 280 && wh > 220 && IsRestorableHiddenMainWindow(h, ex))
                         hiddenMain = h;
                     return true;
                 }, IntPtr.Zero);
@@ -1401,6 +1460,11 @@ namespace MacDock
                 if (visibleMain != IntPtr.Zero)
                 {
                     WinUtil.Focus(visibleMain);
+                    return true;
+                }
+                if (minimizedMain != IntPtr.Zero)
+                {
+                    WinUtil.Focus(minimizedMain);
                     return true;
                 }
 

@@ -67,12 +67,14 @@ namespace MacDock
         public static void Forget(IntPtr h) { lock (order) { order.Remove(h); expected.Remove(h); hidden.Remove(h); } }
         public static void Keep(ICollection<IntPtr> tiles) { lock (order) foreach (IntPtr h in order.Keys.ToList()) if (!tiles.Contains(h)) order.Remove(h); }
 
+        const float MaxMemoryShot = 560f, MaxDiskShot = 200f;
+
         // The picture the effect flew into the tile becomes the tile's picture (premultiplied BGRA, w x h).
         public static void Use(IntPtr hwnd, IntPtr bits, int w, int h)
         {
             try
             {
-                float s = Math.Min(160f / w, 160f / h);
+                float s = Math.Min(1f, Math.Min(MaxMemoryShot / w, MaxMemoryShot / h));
                 var small = new Bitmap(Math.Max(1, (int)(w * s)), Math.Max(1, (int)(h * s)), PixelFormat.Format32bppPArgb);
                 using (var full = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits))
                 using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(full, 0, 0, small.Width, small.Height); }
@@ -109,9 +111,9 @@ namespace MacDock
                         if (!ok) { full.Dispose(); if (!quiet) Program.Log("MINDOCK capture: PrintWindow failed"); return; }
                     }
                     if (Blank(full)) { full.Dispose(); if (!quiet) Program.Log("MINDOCK capture: blank frame"); return; } // already minimized: Windows gave an empty frame
-                    float s = Math.Min(160f / w, 160f / h);
+                    float s = Math.Min(1f, Math.Min(MaxMemoryShot / w, MaxMemoryShot / h));
                     var small = new Bitmap(Math.Max(1, (int)(w * s)), Math.Max(1, (int)(h * s)), PixelFormat.Format32bppPArgb);
-                    using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBicubic; g.DrawImage(full, 0, 0, small.Width, small.Height); }
+                    using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(full, 0, 0, small.Width, small.Height); }
                     full.Dispose(); if (!quiet) Program.Log("MINDOCK capture ok " + w + "x" + h);
                     lock (shots)
                     {
@@ -130,7 +132,7 @@ namespace MacDock
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-        static IntPtr lastFg; static long lastAt; static readonly uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+        static IntPtr lastFg; static int lastAt; static readonly uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
         // By the time Windows reports a minimize the window is often already gone, so the window in front is snapshotted
         // now and then (on a worker); a minimize then has a recent picture to show.
@@ -138,12 +140,15 @@ namespace MacDock
         {
             try
             {
-                if (!On) return;
+                if (!On || Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet) return; // never PrintWindow fullscreen games (prevents micro-stutter)
                 IntPtr fg = GetForegroundWindow(); uint pid;
                 if (fg == IntPtr.Zero || IsIconic(fg) || !IsWindowVisible(fg)) return;
                 GetWindowThreadProcessId(fg, out pid); if (pid == self) return;
-                long now = Environment.TickCount;
-                if (fg == lastFg && now - lastAt < 6000) return;
+                if (!Genie.Animatable(fg)) return; // skip transient popups, IME windows, menus, and toolbars
+                RECT r;
+                if (!GetWindowRect(fg, out r) || (r.Right - r.Left) < 180 || (r.Bottom - r.Top) < 110) return;
+                int now = Environment.TickCount;
+                if (fg == lastFg && unchecked(now - lastAt) < 6000) return;
                 lastFg = fg; lastAt = now;
                 Capture(fg, true);
             }
@@ -155,13 +160,18 @@ namespace MacDock
         static readonly Dictionary<IntPtr, int> tried = new Dictionary<IntPtr, int>();
         public static void Fill(IEnumerable<IntPtr> windows)
         {
+            if (Fullscreen.Active || Fullscreen.Exclusive()) return;
             int left = 2, now = Environment.TickCount;
             foreach (IntPtr h in windows)
             {
                 if (IsIconic(h) || !IsWindowVisible(h)) continue;
-                lock (shots) if (shots.ContainsKey(h)) continue;
-                int at; if (tried.TryGetValue(h, out at) && unchecked(now - at) < 10000) continue;
-                tried[h] = now; Capture(h, true);
+                lock (shots)
+                {
+                    if (shots.ContainsKey(h)) continue;
+                    int at; if (tried.TryGetValue(h, out at) && unchecked(now - at) < 10000) continue;
+                    tried[h] = now;
+                }
+                Capture(h, true);
                 if (--left == 0) return;
             }
         }
@@ -177,7 +187,15 @@ namespace MacDock
                 try
                 {
                     Bitmap copy;
-                    lock (shots) { Bitmap s; if (!shots.TryGetValue(h, out s)) return; copy = new Bitmap(s); }
+                    lock (shots)
+                    {
+                        Bitmap s;
+                        if (!shots.TryGetValue(h, out s) || s == null) return;
+                        float k = Math.Min(1f, Math.Min(MaxDiskShot / s.Width, MaxDiskShot / s.Height));
+                        int dw = Math.Max(1, (int)Math.Round(s.Width * k)), dh = Math.Max(1, (int)Math.Round(s.Height * k));
+                        copy = new Bitmap(dw, dh, PixelFormat.Format32bppPArgb);
+                        using (Graphics g = Graphics.FromImage(copy)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(s, 0, 0, dw, dh); }
+                    }
                     using (copy) { Directory.CreateDirectory(cache); copy.Save(CacheFile(h), ImageFormat.Png); }
                 }
                 catch { } // a cache only
@@ -249,23 +267,39 @@ namespace MacDock
         }
 
         static bool reading; // one at a time
+        static OffScreen sharedHost;
+        public static void Stop()
+        {
+            if (sharedHost != null) { try { sharedHost.Dispose(); } catch { } sharedHost = null; }
+        }
+
         static void FromDwm(IntPtr hwnd)
         {
+            if (Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet) return;
             var dock = DockForm.Instance;
             int at, now = Environment.TickCount;
-            if (reading || dock == null || dock.InvokeRequired || (tried.TryGetValue(hwnd, out at) && unchecked(now - at) < 10000)) return;
-            reading = true; tried[hwnd] = now;
-            OffScreen host = null; IntPtr thumb = IntPtr.Zero;
-            Action done = () => { if (thumb != IntPtr.Zero) DwmUnregisterThumbnail(thumb); if (host != null) host.Dispose(); reading = false; };
+            if (reading || dock == null || dock.InvokeRequired) return;
+            lock (shots)
+            {
+                if (tried.TryGetValue(hwnd, out at) && unchecked(now - at) < 10000) return;
+                tried[hwnd] = now;
+            }
+            reading = true;
+            IntPtr thumb = IntPtr.Zero;
+            Action done = () => { if (thumb != IntPtr.Zero) { DwmUnregisterThumbnail(thumb); thumb = IntPtr.Zero; } reading = false; };
             try
             {
                 Rectangle all = SystemInformation.VirtualScreen;
-                host = new OffScreen { Bounds = new Rectangle(all.Left - 2000, all.Top, 160, 160) };
+                if (sharedHost == null || sharedHost.IsDisposed)
+                {
+                    sharedHost = new OffScreen { Bounds = new Rectangle(all.Left - 2000, all.Top, 160, 160) };
+                    sharedHost.Show();
+                }
+                OffScreen host = sharedHost;
                 THUMBSIZE src;
                 if (DwmRegisterThumbnail(host.Handle, hwnd, out thumb) != 0 || DwmQueryThumbnailSourceSize(thumb, out src) != 0 || src.cx < 40 || src.cy < 40) { done(); return; }
                 float s = Math.Min(160f / src.cx, 160f / src.cy);
                 int w = Math.Max(1, (int)(src.cx * s)), h = Math.Max(1, (int)(src.cy * s));
-                host.Show();
                 host.Bounds = new Rectangle(all.Left - 2000, all.Top, w, h);
                 var p = new THUMBPROPS { dwFlags = 0x1 | 0x4 | 0x8, rcDestination = new RECT { Right = w, Bottom = h }, opacity = 255, fVisible = 1 };
                 DwmUpdateThumbnailProperties(thumb, ref p);
@@ -275,6 +309,7 @@ namespace MacDock
                     wait.Dispose();
                     try
                     {
+                        if (host.IsDisposed || !host.IsHandleCreated) return;
                         var shot = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                         bool ok;
                         using (Graphics g = Graphics.FromImage(shot))
@@ -334,13 +369,36 @@ namespace MacDock
         public static void Prune()
         {
             Sweep();
+            List<long> deadIds = null;
             lock (shots)
+            {
                 foreach (IntPtr h in new List<IntPtr>(shots.Keys))
                     if (!IsWindow(h))
                     {
-                        shots[h].Dispose(); shots.Remove(h); composed.Remove(h); tried.Remove(h);
-                        try { if (Directory.Exists(cache)) foreach (string f in Directory.GetFiles(cache, h.ToInt64() + "_*.png")) File.Delete(f); } catch { }
+                        shots[h].Dispose(); shots.Remove(h);
+                        Bitmap oldComp; if (composed.TryGetValue(h, out oldComp) && oldComp != null) oldComp.Dispose();
+                        composed.Remove(h); tried.Remove(h);
+                        if (deadIds == null) deadIds = new List<long>();
+                        deadIds.Add(h.ToInt64());
                     }
+                foreach (IntPtr h in new List<IntPtr>(tried.Keys))
+                    if (!IsWindow(h)) tried.Remove(h);
+            }
+            if (deadIds != null)
+            {
+                List<long> toClean = deadIds;
+                ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try
+                    {
+                        if (!Directory.Exists(cache)) return;
+                        for (int i = 0; i < toClean.Count; i++)
+                            foreach (string f in Directory.GetFiles(cache, toClean[i] + "_*.png"))
+                                try { File.Delete(f); } catch { }
+                    }
+                    catch { }
+                });
+            }
         }
         [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     }

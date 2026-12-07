@@ -55,15 +55,18 @@ namespace MacDock
 
         bool NotifExpand(NotificationInfo n)
         {
-            if (GroupCount(n) < 2) return false;
-            openGroup = GroupKey(n);
+            if (!SetCfg.GetBool("island-quicklook", false) || GroupCount(n) < 2) return false;
+            string key = GroupKey(n);
+            var history = Feed.History.Where(IslandRules.Listed).Where(x => GroupKey(x) == key).Take(3).ToList();
+            if (FitRows(history).Count < 2) return false; // only expand when the panel actually has room to show multiple rows
+            openGroup = key;
             return true;
         }
 
         // Opens the notification as an expanded view over the panel; Back returns to Alerts. False when switched off.
         bool QuickLook(NotificationInfo n)
         {
-            if (!Enabled || !SetCfg.GetBool("island-quicklook", true)) return false;
+            if (!Enabled || !SetCfg.GetBool("island-quicklook", false)) return false;
             int w = (int)springW.Value, h = (int)springH.Value;
             string card = stackId;
             Bitmap icon = IconFor(n);

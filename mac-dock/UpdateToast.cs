@@ -87,7 +87,8 @@ namespace MacDock
         }
 
         readonly float scale, system;
-        readonly Bitmap logo = DockForm.Logo();
+        static Bitmap sharedLogo;
+        static Bitmap SharedLogo { get { return sharedLogo ?? (sharedLogo = DockForm.Logo()); } }
         readonly Timer life = new Timer();
         readonly FrameClock clock = new FrameClock();
         VsyncDriver vsync;
@@ -197,9 +198,18 @@ namespace MacDock
         // A macOS app-style tile with a white symbol: red for recording, orange when something went wrong.
         void Icon(Graphics g, RectangleF r)
         {
-            if (picture != null) { g.DrawImage(picture, r); return; }
+            if (picture != null)
+            {
+                using (GraphicsPath clip = Layered.RoundedRect(r, 9f))
+                {
+                    g.SetClip(clip);
+                    g.DrawImage(picture, r);
+                    g.ResetClip();
+                }
+                return;
+            }
             string name = SymbolFor(heading, text);
-            if (name == null) { g.DrawImage(logo, r); return; }
+            if (name == null) { g.DrawImage(SharedLogo, r); return; }
             string s = text.ToLowerInvariant();
             bool wrong = s.Contains("couldn't") || s.Contains("can't") || s.Contains("failed") || s.Contains("blocked") || s.Contains("no longer");
             Color tone = wrong ? Color.FromArgb(255, 149, 10) : name == "rec" ? Color.FromArgb(255, 69, 58)
@@ -217,8 +227,10 @@ namespace MacDock
 
         void Redraw()
         {
-            Font title = Typography.FontFor(Typography.Text(10f / system, Weight.Semibold), heading), when = Typography.Text(8.5f / system);
-            Font body = Typography.FontFor(Typography.Text(10f / system), text);
+            string locHeading = AppLanguage.Text(heading);
+            string locText = AppLanguage.Text(text);
+            Font title = Typography.FontFor(Typography.Text(10f / system, Weight.Semibold), locHeading), when = Typography.Text(8.5f / system);
+            Font body = Typography.FontFor(Typography.Text(10f / system), locText);
             float textW = W - TextX - Pad, titleH, bodyH;
             using (var probe = new Bitmap(1, 1))
             using (Graphics g = Graphics.FromImage(probe))
@@ -226,7 +238,7 @@ namespace MacDock
             {
                 Typography.Prepare(g);
                 titleH = title.GetHeight(g);
-                bodyH = Math.Min((float)Math.Ceiling(body.GetHeight(g) * (open_ == null ? 3 : 5)) + 1, g.MeasureString(text, body, new SizeF(textW, 400), sf).Height);
+                bodyH = Math.Min((float)Math.Ceiling(body.GetHeight(g) * (open_ == null ? 3 : 5)) + 1, g.MeasureString(locText, body, new SizeF(textW, 400), sf).Height);
             }
             float h = Math.Max(IconSize + Pad * 2, Pad + titleH + 1 + bodyH + Pad) + ButtonSpace;
             int ph = (int)Math.Round(h * scale);
@@ -265,10 +277,10 @@ namespace MacDock
                 using (var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 using (var sf = Wrap())
                 {
-                    g.DrawStringAA(heading, title, fg, new RectangleF(TextX, top, textW - 34, titleH + 2), one);
+                    g.DrawStringAA(locHeading, title, fg, new RectangleF(TextX, top, textW - 34, titleH + 2), one);
                     string nowText = AppLanguage.Text("now");
                     g.DrawStringAA(nowText, Typography.FontFor(when, nowText), dim, new RectangleF(TextX, top + 1, textW, titleH + 2), right);
-                    g.DrawStringAA(text, body, fg, new RectangleF(TextX, top + titleH + 1, textW, bodyH + 1), sf);
+                    g.DrawStringAA(locText, body, fg, new RectangleF(TextX, top + titleH + 1, textW, bodyH + 1), sf);
                     DrawButtons(g, box.Height / scale - Pad - ButtonH, textW, ink, light);
                 }
             }
@@ -288,7 +300,7 @@ namespace MacDock
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { life.Dispose(); logo.Dispose(); if (picture != null) picture.Dispose(); if (surface != null) surface.Dispose(); }
+            if (disposing) { life.Dispose(); if (picture != null) picture.Dispose(); if (surface != null) surface.Dispose(); }
             base.Dispose(disposing);
         }
     }

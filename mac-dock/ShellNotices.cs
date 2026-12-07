@@ -257,7 +257,14 @@ namespace MacDock
                 else
                     body = AppLanguage.Text("You have a new message");
 
-                Publish(app, exe, app, body, hwnd);
+                IntPtr targetWin = hwnd;
+                int ex = GetWindowLong(hwnd, -20);
+                Win32.RECT wr;
+                bool smallOrTool = ((ex & 0x80) != 0 && (ex & 0x40000) == 0)
+                    || (!IsIconic(hwnd) && GetWindowRect(hwnd, out wr) && ((wr.Right - wr.Left) <= 200 || (wr.Bottom - wr.Top) <= 150));
+                if (smallOrTool) targetWin = FindMainWindow(pid, hwnd);
+
+                Publish(app, exe, app, body, targetWin);
             }
             catch (Exception ex) { Program.Log("ShellNotices flash: " + ex.Message); }
         }
@@ -310,7 +317,9 @@ namespace MacDock
                     : AppLanguage.Text("You have a new message");
 
                 IntPtr mainWin = FindMainWindow(pid, hwnd);
-                Publish(app, exe, app, body, mainWin != IntPtr.Zero ? mainWin : hwnd);
+                // Never store the transient toast/preview popup handle: if main window is hidden in tray, leave IntPtr.Zero
+                // so clicking the alert wakes the tray-resident main window instead of focusing a disappearing popup.
+                Publish(app, exe, app, body, mainWin);
             }
             catch { }
         }

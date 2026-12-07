@@ -131,7 +131,7 @@ namespace MacDock
 
         void Cue()
         {
-            if (box.IsHandleCreated) SendMessage(box.Handle, 0x1501, (IntPtr)1, chosen == null ? "" : "Ask " + Typography.Safe(chosen.Name) + "..."); // EM_SETCUEBANNER
+            if (box.IsHandleCreated) SendMessage(box.Handle, 0x1501, (IntPtr)1, chosen == null ? "" : AppLanguage.Format("Ask {0}...", Typography.Safe(chosen.Name))); // EM_SETCUEBANNER
         }
 
         void Go(AiEntry e, string prompt)

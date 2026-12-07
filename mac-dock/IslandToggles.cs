@@ -23,6 +23,7 @@ namespace MacDock
         bool togDrag;
         float togVolume;
         bool togMuted;
+        int togAudioTick = Environment.TickCount - 10000;
 
         void TogglesRefresh()
         {
@@ -137,8 +138,9 @@ namespace MacDock
                 hits.Add(new Hit { Rect = Rectangle.Round(r), Click = () => ToggleFlip(index) });
             }
 
-            if (!togDrag && !Audio.Writing)
+            if (!togDrag && !Audio.Writing && unchecked(Environment.TickCount - togAudioTick) >= 200)
             {
+                togAudioTick = Environment.TickCount;
                 try { togVolume = Audio.Volume; togMuted = Audio.Muted; } catch { }
             }
             float sx = x + 3 * (d + gap) + 4 * Ds;
@@ -153,7 +155,7 @@ namespace MacDock
                 g.DrawPath(capRim, cap);
             }
             var mute = new Rectangle((int)s.X, (int)s.Y, (int)d, (int)d);
-            hits.Add(new Hit { Rect = mute, Click = () => { try { Audio.Muted = !Audio.Muted; } catch { } } });
+            hits.Add(new Hit { Rect = mute, Click = () => { try { bool m = !Audio.Muted; Audio.Muted = m; togMuted = m; togAudioTick = Environment.TickCount; dragDirty = true; Wake(); } catch { } } });
             togSlider = new Rectangle((int)(s.X + d - 2 * Ds), (int)s.Y, (int)(s.Width - d + 2 * Ds), (int)d);
             float level = togMuted ? 0 : Math.Max(0, Math.Min(1, togVolume));
             float trackPadL = 8 * Ds, trackPadR = 13 * Ds;

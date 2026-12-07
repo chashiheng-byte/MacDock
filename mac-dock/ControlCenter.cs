@@ -306,12 +306,14 @@ namespace MacDock
                     k.SetValue("AppsUseLightTheme", on ? 0 : 1, RegistryValueKind.DWord);
                     k.SetValue("SystemUsesLightTheme", on ? 0 : 1, RegistryValueKind.DWord);
                 }
-                // The dock switches first (cross-faded), then other apps are told.
+                // The dock switches first (cross-faded), then other apps are told asynchronously so a slow window never freezes UI.
                 Form dock = DockForm.Instance;
                 if (dock != null && dock.IsHandleCreated) dock.BeginInvoke(new Action(() => ThemeFade.Switch(!on)));
                 else Theme.Light = !on;
-                UIntPtr ignored;
-                SendMessageTimeout((IntPtr)0xffff, 0x001A, UIntPtr.Zero, "ImmersiveColorSet", 0x0002, 1000, out ignored);
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    try { UIntPtr ignored; SendMessageTimeout((IntPtr)0xffff, 0x001A, UIntPtr.Zero, "ImmersiveColorSet", 0x0002, 400, out ignored); } catch { }
+                });
             }
             catch { }
         }

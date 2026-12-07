@@ -68,7 +68,7 @@ namespace MacDock
         public static RectangleF Draw(Graphics g, List<CapUse> uses, RectangleF area, Font font, float s, Action<RectangleF> background)
         {
             var kinds = new[] { 1, 0, 3 }.Where(k => uses.Any(u => u.Kind == k)).ToList();
-            string text = Label(uses);
+            string text = Typography.Safe(AppLanguage.Text(Label(uses)));
             float dot = 18 * s, textW = Math.Min(area.Width - kinds.Count * (dot + 3 * s) - 24 * s, g.MeasureString(text, Typography.FontFor(font, text), 4000, StringFormat.GenericTypographic).Width + 2);
             float w = 6 * s + kinds.Count * (dot + 3 * s) + 4 * s + textW + 10 * s;
             var pill = new RectangleF(area.Left + (area.Width - w) / 2, area.Top, w, area.Height);

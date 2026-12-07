@@ -94,10 +94,8 @@ namespace MacDock
             // A frozen app must never freeze the dock: restore it asynchronously and never tie our input queue to its thread.
             if (NativeMethods.IsIconic(h)) NativeMethods.ShowWindowAsync(h, 9);
             if (NativeMethods.IsHungAppWindow(h)) { NativeMethods.SetForegroundWindow(h); return; }
-            // A synthetic Alt tap lets a background process take the foreground.
-            NativeMethods.keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
-            NativeMethods.keybd_event(VK_MENU, 0, 2, UIntPtr.Zero);
 
+            bool wasTopmost = (NativeMethods.GetWindowLong(h, -20) & 0x8) != 0;
             uint pid;
             uint me = GetCurrentThreadId();
             uint tgtThread = GetWindowThreadProcessId(h, out pid), fgThread = 0;
@@ -109,10 +107,22 @@ namespace MacDock
                 if (fgThread != 0 && fgThread != me && !IsOurs(fg) && Answers(fg)) a1 = AttachThreadInput(me, fgThread, true);
                 if (tgtThread != 0 && tgtThread != me && tgtThread != fgThread && Answers(h)) a2 = AttachThreadInput(me, tgtThread, true);
                 const uint NOSIZE = 1, NOMOVE = 2, SHOW = 0x40, ASYNC = 0x4000; // ASYNC: never wait on the target app's thread
-                SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, NOMOVE | NOSIZE | ASYNC); // to the top (what BringWindowToTop did)
-                if (lift) SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, NOMOVE | NOSIZE | SHOW | ASYNC); // above any topmost window...
-                if (lift) SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | SHOW | ASYNC); // ...then back to a normal window
-                NativeMethods.SetForegroundWindow(h);
+                SetWindowPos(h, wasTopmost ? new IntPtr(-1) : IntPtr.Zero, 0, 0, 0, 0, NOMOVE | NOSIZE | SHOW | ASYNC);
+                bool ok = NativeMethods.SetForegroundWindow(h);
+                // Only tap synthetic Alt when direct foreground activation failed and the user is not holding Alt.
+                if ((!ok || Win32.GetForegroundWindow() != h) && (Win32.GetAsyncKeyState(VK_MENU) & 0x8000) == 0)
+                {
+                    NativeMethods.keybd_event(VK_MENU, 0, 0, UIntPtr.Zero);
+                    NativeMethods.keybd_event(VK_MENU, 0, 2, UIntPtr.Zero);
+                    ok = NativeMethods.SetForegroundWindow(h);
+                }
+                // Only bounce via topmost as a last resort for stubborn non-topmost windows; never strip topmost off an already-topmost window.
+                if (lift && !wasTopmost && (!ok || Win32.GetForegroundWindow() != h))
+                {
+                    SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, NOMOVE | NOSIZE | SHOW | ASYNC);
+                    SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, NOMOVE | NOSIZE | SHOW | ASYNC);
+                    NativeMethods.SetForegroundWindow(h);
+                }
             }
             finally
             {
@@ -122,14 +132,18 @@ namespace MacDock
         }
 
         [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int InternalGetWindowText(IntPtr h, StringBuilder s, int n);
         // A busy (not yet "hung") thread would stall us once attached: it must answer WM_NULL within 100 ms.
         static bool Answers(IntPtr h) { IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x0002, 100, out r) != IntPtr.Zero; }
 
+        // Reads a window's title without sending cross-process WM_GETTEXT, so a hung or busy foreign app never stalls MacDock.
         public static string TitleOf(IntPtr h)
         {
+            if (h == IntPtr.Zero || !NativeMethods.IsWindow(h)) return "";
             var sb = new StringBuilder(256);
-            Win32.GetWindowText(h, sb, sb.Capacity);
-            return sb.ToString();
+            if (IsOurs(h)) { Win32.GetWindowText(h, sb, sb.Capacity); return sb.ToString(); }
+            int len = InternalGetWindowText(h, sb, sb.Capacity);
+            return len > 0 ? sb.ToString() : "";
         }
 
         // Presses the keys in order and releases them in reverse, e.g. Combo(VK_CONTROL, 'C').
@@ -215,48 +229,64 @@ namespace MacDock
 
         // Fullscreen = the foreground window covers its whole (primary) monitor. A normally maximized window (caption + frame,
         // zoomed) isn't, unless Windows itself reports a fullscreen state. Throttled, so every timer may call it.
-        public static void Update()
+        public static void Update() { Update(false); }
+        public static void Update(bool immediate)
         {
             int now = Environment.TickCount;
-            if (now - lastTick < 120) return;
+            if (!immediate && unchecked(now - lastTick) < 120) return;
             lastTick = now;
 
-            bool fs = false;
+            bool exclusive = Exclusive();
+            bool fs = exclusive;
             IntPtr fg = Win32.GetForegroundWindow();
             if (fg == IntPtr.Zero) AppInFront = false;
             else
             {
                 uint pid;
                 NativeMethods.GetWindowThreadProcessId(fg, out pid);
-                if (pid == self) return; // our own menus or search: keep the current state
-
-                var cls = new StringBuilder(64);
-                NativeMethods.GetClassName(fg, cls, cls.Capacity);
-                string c = cls.ToString();
-                if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") AppInFront = false;
-                else if (!NativeMethods.IsWindowVisible(fg) || NativeMethods.IsIconic(fg)) AppInFront = false;
+                if (pid == self)
+                {
+                    // Keep fullscreen state while our transient menus/popups are open, but if our own regular app window
+                    // (Settings / Activity Monitor / MacWindow) is brought to the front, allow leaving fullscreen state.
+                    if (!Genie.IsOwnAppWindow(fg)) return;
+                    AppInFront = true;
+                    fs = exclusive;
+                }
                 else
                 {
-                    AppInFront = true;
-                    // Task View / Alt-Tab cover the screen but aren't apps.
-                    if (c != "MultitaskingViewFrame" && c != "XamlExplorerHostIslandWindow" && c != "TaskSwitcherWnd" && c != "ForegroundStaging")
+                    var cls = new StringBuilder(64);
+                    NativeMethods.GetClassName(fg, cls, cls.Capacity);
+                    string c = cls.ToString();
+                    if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") AppInFront = false;
+                    else if (!NativeMethods.IsWindowVisible(fg) || NativeMethods.IsIconic(fg)) AppInFront = false;
+                    else
                     {
-                        Win32.RECT r;
-                        GetWindowRect(fg, out r);
-                        System.Windows.Forms.Screen scr = System.Windows.Forms.Screen.FromHandle(fg);
-                        Rectangle bounds = scr.Bounds;
-                        bool covers = r.Left <= bounds.Left && r.Top <= bounds.Top && r.Right >= bounds.Right && r.Bottom >= bounds.Bottom;
-                        if (covers && scr.Primary)
+                        AppInFront = true;
+                        // Task View / Alt-Tab and transparent/tool/cloaked overlays cover the screen but aren't fullscreen apps.
+                        int ex = GetWindowLong(fg, -20);
+                        int cloaked;
+                        bool isCloaked = NativeMethods.DwmGetWindowAttribute(fg, 14, out cloaked, 4) == 0 && cloaked != 0;
+                        bool isOverlay = isCloaked || (ex & 0x20) != 0 || ((ex & 0x80) != 0 && (ex & 0x40000) == 0);
+                        if (!fs && !isOverlay && c != "MultitaskingViewFrame" && c != "XamlExplorerHostIslandWindow" && c != "TaskSwitcherWnd" && c != "ForegroundStaging")
                         {
-                            bool framed = (GetWindowLong(fg, -16) & 0x00C00000) != 0; // WS_CAPTION
-                            fs = !(framed && IsZoomed(fg)) || Quns();
+                            Win32.RECT r;
+                            GetWindowRect(fg, out r);
+                            System.Windows.Forms.Screen scr = System.Windows.Forms.Screen.FromHandle(fg);
+                            Rectangle bounds = scr.Bounds;
+                            bool covers = r.Left <= bounds.Left && r.Top <= bounds.Top && r.Right >= bounds.Right && r.Bottom >= bounds.Bottom;
+                            if (covers && scr.Primary)
+                            {
+                                // WS_CAPTION = WS_BORDER | WS_DLGFRAME (0x00C00000); borderless games with only WS_BORDER are not framed.
+                                bool framed = (GetWindowLong(fg, -16) & 0x00C00000) == 0x00C00000;
+                                fs = !(framed && IsZoomed(fg)) || Quns();
+                            }
                         }
                     }
                 }
             }
 
             if (fs == Active) { streak = 0; return; }
-            if (++streak >= 2) { streak = 0; Active = fs; if (fs) HideStrays(); }
+            if (immediate || exclusive || ++streak >= 2) { streak = 0; Active = fs; if (fs) HideStrays(); }
         }
 
         // Our topmost popups (menus, panels, previews) would otherwise float over the fullscreen app.
@@ -266,8 +296,12 @@ namespace MacDock
             {
                 foreach (System.Windows.Forms.Form f in new System.Collections.ArrayList(System.Windows.Forms.Application.OpenForms))
                 {
+                    if (f == null || f.IsDisposed) continue;
                     string n = f.GetType().Name;
-                    if (f.Visible && (n == "GlassPanel" || n == "MenuPopup" || n == "WindowPreview" || n == "DownloadsFan")) f.Hide();
+                    // Close WindowPreview / MenuPopup / DownloadsFan / UpdateToast rather than hiding so global hotkeys (Esc), raw input,
+                    // Aero Peek, topmost banners and separate ThumbHost windows are fully torn down before entering a fullscreen game.
+                    if (n == "WindowPreview" || n == "MenuPopup" || n == "DownloadsFan" || n == "UpdateToast") f.Close();
+                    else if (f.Visible && n == "GlassPanel") f.Hide();
                 }
             }
             catch { }

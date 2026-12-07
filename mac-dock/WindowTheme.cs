@@ -286,6 +286,10 @@ namespace MacDock
             if (exe.Length > 0 && excluded.Contains(exe)) return CaptionKind.None;
             WRect r;
             if (!GetWindowRect(hwnd, out r) || r.Right - r.Left < 140 || r.Bottom - r.Top < 60) return CaptionKind.None;
+            // Never overlay a fullscreen game/video/F11 window covering its entire monitor.
+            Rectangle mon = Screen.FromHandle(hwnd).Bounds;
+            bool coversMonitor = r.Left <= mon.Left && r.Top <= mon.Top && r.Right >= mon.Right && r.Bottom >= mon.Bottom;
+            if (coversMonitor && (!IsZoomed(hwnd) || Fullscreen.Active || Fullscreen.Exclusive())) return CaptionKind.None;
 
             string cls = ClassOf(hwnd);
             foreach (string c in CustomChrome) if (cls.StartsWith(c, StringComparison.Ordinal)) return CaptionKind.Styled;
@@ -407,7 +411,7 @@ namespace MacDock
         [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
 
         const uint SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
-        static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new IntPtr(-1);
+        static readonly IntPtr HWND_TOP = IntPtr.Zero, HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
 
         public readonly IntPtr Target;
         CaptionInfo info;
@@ -515,10 +519,17 @@ namespace MacDock
         // Directly above its window in z-order (so windows in front still cover it).
         void Place()
         {
-            bool topmost = (GetWindowLong(Target, -20) & 0x8) != 0; // WS_EX_TOPMOST
-            IntPtr above = topmost ? HWND_TOPMOST : GetWindow(Target, 3); // GW_HWNDPREV
-            if (above == IntPtr.Zero) above = HWND_TOP;
-            if (above == Handle) above = HWND_TOP;
+            bool targetTopmost = (GetWindowLong(Target, -20) & 0x8) != 0; // WS_EX_TOPMOST
+            bool selfTopmost = (GetWindowLong(Handle, -20) & 0x8) != 0;
+            if (targetTopmost && !selfTopmost)
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            else if (!targetTopmost && selfTopmost)
+                SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+            IntPtr above = GetWindow(Target, 3); // GW_HWNDPREV
+            while (above == Handle) above = GetWindow(above, 3);
+            if (above == IntPtr.Zero) above = targetTopmost ? HWND_TOPMOST : HWND_TOP;
+            else if (!targetTopmost && (GetWindowLong(above, -20) & 0x8) != 0) above = HWND_NOTOPMOST;
             SetWindowPos(Handle, above, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             shown = true;
         }

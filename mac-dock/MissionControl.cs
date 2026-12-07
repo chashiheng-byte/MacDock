@@ -334,12 +334,31 @@ namespace MacDock
 
             foreach (Card c in cards) if (c.Thumb != null) c.Thumb.Dispose();
             foreach (Bitmap b in exeIcons.Values) b.Dispose();
-            if (surface != null) surface.Dispose();
+            if (surface != null) { surface.Dispose(); surface = null; }
             if (trFrom != null) { trFrom.Dispose(); trTo.Dispose(); trFrom = trTo = null; }
             if (keptGrid != null) { keptGrid.Dispose(); keptGrid = null; }
             if (chipPatch != null) { chipPatch.Dispose(); chipPatch = null; }
-            if (gridCache != null) { gridCache.Dispose(); gridCache = null; }
-            if (sGrid != null) { sGrid.Dispose(); sGrid = null; }
+            if (glassComp != null) { glassComp.Dispose(); glassComp = null; }
+            if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
+            // Preserve the default All Apps grid bitmap across open/close cycles so subsequent Launchpad opens take < 15 ms.
+            if (gridCache != null)
+            {
+                if (page == Page.Apps && openFolder == null && string.IsNullOrEmpty(search) && category == "All" && gridCache.Height <= 5200)
+                {
+                    if (sGrid != null && !ReferenceEquals(sGrid, gridCache)) sGrid.Dispose();
+                    sGrid = gridCache;
+                    sGridStamp = gridStamp;
+                    var icons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (Tile gt in gridHasIcon) if (gt != null && gt.Target != null) icons.Add(gt.Target);
+                    sGridIcons = icons;
+                    gridCache = null;
+                }
+                else
+                {
+                    gridCache.Dispose();
+                    gridCache = null;
+                }
+            }
             if (current == this) current = null;
             MemTrim.Soon(2500);
 
@@ -1298,7 +1317,49 @@ namespace MacDock
                 if (shadowArt != null) shadowArt.Dispose();
                 shadowArt = new Bitmap(pn.Width + Reach * 2, pn.Height + Reach * 2, PixelFormat.Format32bppPArgb);
                 shadowSize = pn.Size; shadowRadius = radius;
-                using (Graphics a = Graphics.FromImage(shadowArt)) PaintShadow(a, new Rectangle(Reach, Reach, pn.Width, pn.Height), radius);
+                int corner = radius + 8;
+                int miniInner = corner * 2 + 8;
+                if (pn.Width > miniInner + 16 && pn.Height > miniInner + 16)
+                {
+                    // 9-slice optimization: render the 43-layer AA rounded shadow on a tiny ~180x180 patch (~1 ms)
+                    // instead of rasterizing 43 full-panel 1280x880 paths (~30 ms), then stretch straight edges.
+                    int miniTotal = miniInner + Reach * 2;
+                    using (var mini = new Bitmap(miniTotal, miniTotal, PixelFormat.Format32bppPArgb))
+                    {
+                        using (Graphics mg = Graphics.FromImage(mini))
+                            PaintShadow(mg, new Rectangle(Reach, Reach, miniInner, miniInner), radius);
+                        using (Graphics a = Graphics.FromImage(shadowArt))
+                        {
+                            a.CompositingMode = CompositingMode.SourceCopy;
+                            a.InterpolationMode = InterpolationMode.NearestNeighbor;
+                            a.PixelOffsetMode = PixelOffsetMode.Half;
+                            int cap = Reach + corner;
+                            int midSrc = cap + 2, midLen = 4;
+                            int wDst = shadowArt.Width, hDst = shadowArt.Height;
+                            int midW = wDst - cap * 2, midH = hDst - cap * 2;
+                            // 4 corners
+                            a.DrawImage(mini, new Rectangle(0, 0, cap, cap), 0, 0, cap, cap, GraphicsUnit.Pixel);
+                            a.DrawImage(mini, new Rectangle(wDst - cap, 0, cap, cap), miniTotal - cap, 0, cap, cap, GraphicsUnit.Pixel);
+                            a.DrawImage(mini, new Rectangle(0, hDst - cap, cap, cap), 0, miniTotal - cap, cap, cap, GraphicsUnit.Pixel);
+                            a.DrawImage(mini, new Rectangle(wDst - cap, hDst - cap, cap, cap), miniTotal - cap, miniTotal - cap, cap, cap, GraphicsUnit.Pixel);
+                            // Top, bottom, left, right straight borders
+                            if (midW > 0)
+                            {
+                                a.DrawImage(mini, new Rectangle(cap, 0, midW, cap), midSrc, 0, midLen, cap, GraphicsUnit.Pixel);
+                                a.DrawImage(mini, new Rectangle(cap, hDst - cap, midW, cap), midSrc, miniTotal - cap, midLen, cap, GraphicsUnit.Pixel);
+                            }
+                            if (midH > 0)
+                            {
+                                a.DrawImage(mini, new Rectangle(0, cap, cap, midH), 0, midSrc, cap, midLen, GraphicsUnit.Pixel);
+                                a.DrawImage(mini, new Rectangle(wDst - cap, cap, cap, midH), miniTotal - cap, midSrc, cap, midLen, GraphicsUnit.Pixel);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    using (Graphics a = Graphics.FromImage(shadowArt)) PaintShadow(a, new Rectangle(Reach, Reach, pn.Width, pn.Height), radius);
+                }
             }
             g.InterpolationMode = InterpolationMode.NearestNeighbor;
             g.PixelOffsetMode = PixelOffsetMode.Half;
@@ -1589,7 +1650,7 @@ namespace MacDock
 
             if (tiles.Count == 0)
             {
-                string message = Typography.Safe(allTiles.Count == 0 ? "Loading apps..." : "No apps match \"" + search + "\"");
+                string message = Typography.Safe(allTiles.Count == 0 ? AppLanguage.Text("Loading apps...") : AppLanguage.Format("No apps match \"{0}\"", search));
                 using (var b = new SolidBrush(Color.FromArgb(170, 255, 255, 255)))
                     g.DrawStringAA(message, Typography.FontFor(NameFont, message), b, new Rectangle(0, area.Top + 40, Width, 30), Typography.Format(StringAlignment.Center));
             }
@@ -1660,17 +1721,25 @@ namespace MacDock
                 return;
             }
 
+            bool fastScroll = scrollMode != Scrolls.Glide || Math.Abs(scroll.Velocity) > 25;
+            int visTop = area.Top + (int)Math.Round(scroll.Value) - 140;
+            int visBottom = area.Bottom + (int)Math.Round(scroll.Value) + 140;
+            int budget = fastScroll ? 1 : 16;
             List<Tile> arrived = null;
+            bool morePending = false;
             foreach (Tile t in tiles)
             {
                 if (t.Folder != null) continue;
                 if (t.Icon == null) lock (tileIconCache) tileIconCache.TryGetValue(t.Target, out t.Icon);
                 if (t.Icon == null || gridHasIcon.Contains(t)) continue;
-                if (t.PinRow) { gridStamp = unchecked(gridStamp + 1); dirty = true; continue; } // sits on the row's backdrop: rebuild
+                if (t.PinRow) { if (!fastScroll) gridStamp = unchecked(gridStamp + 1); morePending = true; continue; }
+                // During rapid 240Hz scrolling, defer offscreen icon uploads until velocity settles so scroll frames stay < 2.2 ms.
+                if (fastScroll && (t.Rect.Bottom < visTop || t.Rect.Top > visBottom)) { morePending = true; continue; }
                 if (arrived == null) arrived = new List<Tile>();
                 arrived.Add(t);
-                if (arrived.Count >= (scrollMode != Scrolls.Glide || Math.Abs(scroll.Velocity) > 1 ? 4 : 16)) { dirty = true; break; } // the rest next frame
+                if (arrived.Count >= budget) { morePending = true; break; }
             }
+            if (morePending) dirty = true;
             if (arrived != null) PaintIntoCache(arrived, area, true);
         }
 
@@ -2620,8 +2689,11 @@ namespace MacDock
         {
             if (disposing)
             {
-                timer.Dispose(); caretTimer.Dispose(); if (caretPatch != null) { caretPatch.Dispose(); caretPatch = null; }
-                if (deskBlur != null) deskBlur.Dispose();
+                timer.Dispose(); caretTimer.Dispose();
+                if (caretPatch != null) { caretPatch.Dispose(); caretPatch = null; }
+                if (deskBlur != null) { deskBlur.Dispose(); deskBlur = null; }
+                if (glassComp != null) { glassComp.Dispose(); glassComp = null; }
+                if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
             }
             base.Dispose(disposing);
         }

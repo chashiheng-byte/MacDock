@@ -216,7 +216,8 @@ namespace MacDock
                 // short gap. (A step running over 0.5 s is a modal loop, e.g. drag and drop: keep its frames coming.)
                 long busy = System.Threading.Interlocked.Read(ref busySince);
                 if (busy != 0 && t - busy < Stopwatch.Frequency / 2) continue;
-                if (t - System.Threading.Interlocked.Read(ref stepEnd) < Stopwatch.Frequency / 1000) continue;
+                long minPostGap = Math.Min(Stopwatch.Frequency / 1000, Math.Max(Stopwatch.Frequency / 4000, (long)(dt * Stopwatch.Frequency * 0.10f)));
+                if (t - System.Threading.Interlocked.Read(ref stepEnd) < minPostGap) continue;
                 if (System.Threading.Interlocked.Exchange(ref pending, 1) == 0)
                 {
                     try { owner.BeginInvoke(new Action(RunStep)); }
@@ -408,16 +409,11 @@ namespace MacDock
         }
 
         // Moves the window and sets its opacity without sending pixels again.
-        public static bool Move(IntPtr hwnd, int x, int y, byte opacity)
+        public static unsafe bool Move(IntPtr hwnd, int x, int y, byte opacity)
         {
             var blend = new NativeMethods.BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = opacity, AlphaFormat = 1 };
-            IntPtr at = Marshal.AllocHGlobal(8);
-            try
-            {
-                Marshal.WriteInt32(at, 0, x); Marshal.WriteInt32(at, 4, y);
-                if (!UpdateAlphaOnly(hwnd, IntPtr.Zero, at, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2)) return false;
-            }
-            finally { Marshal.FreeHGlobal(at); }
+            var pt = new NativeMethods.POINT { X = x, Y = y };
+            if (!UpdateAlphaOnly(hwnd, IntPtr.Zero, (IntPtr)(&pt), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, 2)) return false;
             ThemeFade.Opacity(hwnd, opacity);
             LiveBlur.Presented(hwnd, opacity);
             return true;
@@ -432,10 +428,27 @@ namespace MacDock
             area.Intersect(new Rectangle(0, 0, Width, Height));
             if (area.Width <= 0 || area.Height <= 0) return;
             uint floor = GlassBase;
+            int w = Width, left = area.Left, right = area.Right;
+            if (area.Width * area.Height < 24000)
+            {
+                for (int y = area.Top; y < area.Bottom; y++)
+                {
+                    uint* d = (uint*)bits + (long)y * w;
+                    for (int x = left; x < right; x++)
+                    {
+                        uint c = d[x], a = c >> 24;
+                        if (a <= floor) continue;
+                        uint r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                        uint to = floor + (255 - floor) * m / 255;
+                        if (to < a) d[x] = (c & 0x00FFFFFFu) | (to << 24);
+                    }
+                }
+                return;
+            }
             System.Threading.Tasks.Parallel.For(area.Top, area.Bottom, y =>
             {
-                uint* d = (uint*)bits + (long)y * Width;
-                for (int x = area.Left; x < area.Right; x++)
+                uint* d = (uint*)bits + (long)y * w;
+                for (int x = left; x < right; x++)
                 {
                     uint c = d[x], a = c >> 24;
                     if (a <= floor) continue;
@@ -600,43 +613,34 @@ namespace MacDock
         static extern bool UpdateLayeredWindowIndirect(IntPtr hwnd, ref UpdateInfo info);
 
         // Like Present, but tells Windows that only "dirty" (surface coordinates) changed since the last present, so it
-        // doesn't have to refresh the whole window. Falls back to a full present if the call fails.
-        public void Present(IntPtr hwnd, int x, int y, byte opacity, Rectangle dirty)
+        // doesn't have to refresh the whole window. Zero heap allocations per frame.
+        public unsafe void Present(IntPtr hwnd, int x, int y, byte opacity, Rectangle dirty)
         {
             dirty.Intersect(new Rectangle(0, 0, Width, Height));
             if (dirty.Width <= 0 || dirty.Height <= 0) { Present(hwnd, x, y, opacity); return; }
+            if (GlassBase > 0 && GlassBase < 255) SeeThrough(dirty);
+            if (ThemeFade.Presenting(this, hwnd, opacity) != this) { Present(hwnd, x, y, opacity); return; }
 
-            IntPtr pDst = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMethods.POINT)));
-            IntPtr pSize = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMethods.SIZE)));
-            IntPtr pSrc = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMethods.POINT)));
-            IntPtr pBlend = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMethods.BLENDFUNCTION)));
-            IntPtr pDirty = Marshal.AllocHGlobal(16);
-            try
+            var dst = new NativeMethods.POINT { X = x, Y = y };
+            var size = new NativeMethods.SIZE { cx = Width, cy = Height };
+            var src = new NativeMethods.POINT();
+            var blend = new NativeMethods.BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = opacity, AlphaFormat = 1 };
+            var dirtyRect = new Win32.RECT { Left = dirty.Left, Top = dirty.Top, Right = dirty.Right, Bottom = dirty.Bottom };
+            var info = new UpdateInfo
             {
-                Marshal.StructureToPtr(new NativeMethods.POINT { X = x, Y = y }, pDst, false);
-                Marshal.StructureToPtr(new NativeMethods.SIZE { cx = Width, cy = Height }, pSize, false);
-                Marshal.StructureToPtr(new NativeMethods.POINT(), pSrc, false);
-                Marshal.StructureToPtr(new NativeMethods.BLENDFUNCTION { BlendOp = 0, SourceConstantAlpha = opacity, AlphaFormat = 1 }, pBlend, false);
-                if (GlassBase > 0 && GlassBase < 255) SeeThrough(dirty);
-                if (ThemeFade.Presenting(this, hwnd, opacity) != this) { Present(hwnd, x, y, opacity); return; }
-                Marshal.WriteInt32(pDirty, 0, dirty.Left);
-                Marshal.WriteInt32(pDirty, 4, dirty.Top);
-                Marshal.WriteInt32(pDirty, 8, dirty.Right);
-                Marshal.WriteInt32(pDirty, 12, dirty.Bottom);
-                var info = new UpdateInfo
-                {
-                    cbSize = (uint)Marshal.SizeOf(typeof(UpdateInfo)),
-                    hdcDst = IntPtr.Zero, pptDst = pDst, psize = pSize, hdcSrc = memDc, pptSrc = pSrc,
-                    crKey = 0, pblend = pBlend, dwFlags = 2, prcDirty = pDirty
-                };
-                if (!UpdateLayeredWindowIndirect(hwnd, ref info)) Present(hwnd, x, y, opacity);
-                else LiveBlur.Presented(hwnd, opacity);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(pDst); Marshal.FreeHGlobal(pSize); Marshal.FreeHGlobal(pSrc);
-                Marshal.FreeHGlobal(pBlend); Marshal.FreeHGlobal(pDirty);
-            }
+                cbSize = (uint)Marshal.SizeOf(typeof(UpdateInfo)),
+                hdcDst = IntPtr.Zero,
+                pptDst = (IntPtr)(&dst),
+                psize = (IntPtr)(&size),
+                hdcSrc = memDc,
+                pptSrc = (IntPtr)(&src),
+                crKey = 0,
+                pblend = (IntPtr)(&blend),
+                dwFlags = 2,
+                prcDirty = (IntPtr)(&dirtyRect)
+            };
+            if (!UpdateLayeredWindowIndirect(hwnd, ref info)) Present(hwnd, x, y, opacity);
+            else LiveBlur.Presented(hwnd, opacity);
         }
 
         public void Dispose()

@@ -509,7 +509,7 @@ namespace MacDock
             int now = Environment.TickCount;
             lock (owned) foreach (IntPtr h in owned.Keys.ToList()) if (!IsIconic(h) && unchecked(now - owned[h]) > 700) owned.Remove(h);
             if (strip == null) return;
-            Photograph();
+            if (!Fullscreen.Active && !Fullscreen.Exclusive()) Photograph();
             strip.Update(groups.Where(g => g != current).Take(MaxCards).ToList(), current == null ? new List<Rectangle>() : current.Windows.Where(h => IsWindow(h) && !IsIconic(h)).Select(Frame).ToList());
             if (Fullscreen.Active || unchecked(now - quietUntil) < 0 || (Win32.GetAsyncKeyState(0x01) & 0x8000) != 0) return;
             IntPtr fg = Win32.GetForegroundWindow();

@@ -146,7 +146,8 @@ namespace MacDock
                 var keys = new Timer { Interval = 15 };
                 keys.Tick += (s, e) => { try { Keys(); } catch (Exception ex) { Program.Log(ex); } };
                 keys.Start();
-                Ready(GetForegroundWindow());
+                lastForeground = GetForegroundWindow();
+                Ready(lastForeground);
                 Application.Run();
             }
             catch (Exception ex) { Program.Log(ex); }
@@ -289,7 +290,7 @@ namespace MacDock
             if (o.Hovering && CloseKeys()) { o.Unhover(); backAt = Environment.TickCount + 600; }
             else if (backAt != 0 && unchecked(Environment.TickCount - backAt) >= 0) { backAt = 0; PointerMoved(); }
             // Continuously verify hover stand-in: if the cursor moved off the minimize button (e.g. onto the close X button),
-            // or a modal/save dialog popped up over the window, drop the topmost stand-in immediately so it never freezes or hides dialogs.
+            // or a modal/save dialog or covering window popped up over the window, drop the stand-in immediately so it never freezes or hides them.
             if (o.Hovering && !winHeld && !menuOpen && letGo == 0)
             {
                 IntPtr aw = o.ArmedWindow;
@@ -302,7 +303,7 @@ namespace MacDock
                     {
                         POINT cp;
                         Rectangle cur;
-                        if (!GetCursorPos(out cp) || !VisibleRect(aw, out cur) || !OnMinimizeButton(aw, cur, cp) || GetAncestor(WindowFromPoint(cp), 2) != aw)
+                        if (!GetCursorPos(out cp) || !VisibleRect(aw, out cur) || !OnMinimizeButton(aw, cur, cp) || GetAncestor(WindowFromPoint(cp), 2) != aw || o.HasSameBandAbove(aw, cur))
                             drop = true;
                     }
                 }
@@ -399,8 +400,10 @@ namespace MacDock
 
         public static void Uninstall()
         {
-            if (thread == null) return;
-            Post(() =>
+            System.Threading.Thread t = thread;
+            if (t == null) return;
+            thread = null;
+            bool posted = Post(() =>
             {
                 if (hook != IntPtr.Zero) { UnhookWinEvent(hook); hook = IntPtr.Zero; }
                 if (fgHook != IntPtr.Zero) { UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
@@ -416,8 +419,7 @@ namespace MacDock
                 if (o != null) { try { o.Dispose(); } catch (Exception ex) { Program.Log(ex); } }
                 Application.ExitThread();
             });
-            thread.Join(3000);
-            thread = null;
+            if (posted) t.Join(400);
         }
 
         // Stops any animation in progress (display change). Safe from any thread.
@@ -441,6 +443,11 @@ namespace MacDock
             catch (Exception ex) { Program.Log(ex); return false; }
         }
         static bool IsSettings(IntPtr hwnd) { return hwnd != IntPtr.Zero && (hwnd == SettingsForm.Window || hwnd == TaskMgr.WindowHandle || MacWindow.IsOne(hwnd)); } // Settings, Activity Monitor and our small apps
+        internal static bool IsOwnAppWindow(IntPtr hwnd) { return IsSettings(hwnd); }
+        internal static uint SelfPid { get { return self; } }
+        static IntPtr lastForeground;
+        static IntPtr lastMinHwnd;
+        static int lastMinTick;
 
         static void OnEvent(IntPtr h, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
@@ -465,24 +472,51 @@ namespace MacDock
                 if (ev == EVENT_SYSTEM_MINIMIZESTART && overlay != null)
                 {
                     if (overlay.Flying(hwnd)) { if (MinimizedDock.On) MinimizedDock.Capture(hwnd); return; } // the dock started this one
+                    // Batch minimize burst (e.g. Win+D / Win+M): multiple distinct windows minimizing within 80 ms would
+                    // otherwise thrash OffScreenThumbHost creation and DwmFlush calls; cancel cleanly and skip animations.
+                    bool burst = lastMinHwnd != IntPtr.Zero && lastMinHwnd != hwnd && unchecked(heard - lastMinTick) < 80;
+                    lastMinHwnd = hwnd;
+                    lastMinTick = heard;
+                    if (burst)
+                    {
+                        if (overlay.Busy) overlay.Cancel();
+                        else overlay.Unhover();
+                        if (MinimizedDock.On) MinimizedDock.Capture(hwnd);
+                        Rebuild();
+                        return;
+                    }
                     Rectangle seen;
                     if (on && !Fullscreen.Active && overlay.Showing(hwnd) && overlay.Armed(hwnd, out seen))
                     {
-                        overlay.Reveal();
-                        if (Minimizing(hwnd, seen, unchecked(heard - (int)time))) return;
+                        if (overlay.HasSameBandAbove(hwnd, seen))
+                        {
+                            overlay.Unhover();
+                            if (seen.Width > 40 && seen.Height > 40 && MinimizingFallback(hwnd, seen, unchecked(heard - (int)time), lastForeground)) return;
+                        }
+                        else
+                        {
+                            overlay.Reveal();
+                            if (Minimizing(hwnd, seen, unchecked(heard - (int)time))) return;
+                        }
                     }
                     else if (on && !Fullscreen.Active && IsAnimatable(hwnd))
                     {
                         // Fallback when the minimize happened without prior hover (fast click, app-initiated minimize,
                         // or background window): animate directly from a cached / offscreen DWM snapshot without blinking.
                         if (!seenAt.TryGetValue(hwnd, out seen)) EstimateRestoreRect(hwnd, out seen);
-                        if (seen.Width > 40 && seen.Height > 40 && MinimizingFallback(hwnd, seen, unchecked(heard - (int)time))) return;
+                        if (seen.Width > 40 && seen.Height > 40 && MinimizingFallback(hwnd, seen, unchecked(heard - (int)time), lastForeground)) return;
                         Program.Log("GENIE no warning, minimized without the effect");
                     }
                     else if (on) Program.Log("GENIE no warning, minimized without the effect");
                 }
                 SyncSystemAnimation(on);
-                if (ev == EVENT_SYSTEM_FOREGROUND) { if (on) { Ready(hwnd); CalmAll(); PointerMoved(); } else { if (calmed.Count > 0) Uncalm(); if (overlay != null) overlay.Disarm(); } return; }
+                if (ev == EVENT_SYSTEM_FOREGROUND)
+                {
+                    lastForeground = hwnd;
+                    if (on) { Ready(hwnd); CalmAll(); PointerMoved(); }
+                    else { if (calmed.Count > 0) Uncalm(); if (overlay != null) overlay.Disarm(); }
+                    return;
+                }
                 if (ev == EVENT_SYSTEM_MINIMIZEEND)
                 {
                     if (overlay != null) overlay.Restored(hwnd); // restored while still flying into the dock: stop
@@ -510,13 +544,13 @@ namespace MacDock
         }
 
         // Starts the minimize effect without showing a full-screen stand-in (used when minimize arrives without hover).
-        static bool MinimizingFallback(IntPtr hwnd, Rectangle rect, int lag)
+        static bool MinimizingFallback(IntPtr hwnd, Rectangle rect, int lag, IntPtr previousFg)
         {
             GenieOverlay o = overlay;
             if (o.Busy) o.Cancel();
             o.EventLag = lag;
             Point icon = TileTarget(hwnd);
-            if (!o.BeginFallback(hwnd, rect, icon)) { o.Cancel(); return false; }
+            if (!o.BeginFallback(hwnd, rect, icon, previousFg)) { o.Cancel(); return false; }
             if (MinimizedDock.On) MinimizedDock.Capture(hwnd);
             return true;
         }
@@ -997,6 +1031,15 @@ namespace MacDock
 
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
         [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder sb, int max);
+        [DllImport("user32.dll")] static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint crKey, out byte bAlpha, out uint dwFlags);
+        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetWindowRect(IntPtr hwnd, int attr, out RECT value, int size);
+        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        const uint SWP_STACK = 0x0010 | 0x0002 | 0x0001;
         const uint TNP_DEST = 0x1, TNP_SOURCE = 0x2, TNP_OPACITY = 0x4, TNP_VISIBLE = 0x8;
 
         // Screen copies made when a window was minimized, so restoring it can start at once from the same picture.
@@ -1133,6 +1176,118 @@ namespace MacDock
         internal IntPtr ArmedWindow { get { return armed; } }
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
 
+        bool flightTopmost;
+        IntPtr flightAfter;
+        bool flightVerifyAnchor;
+        IntPtr hoveredOccludedHwnd;
+        IntPtr hoveredOccludingAnchor;
+        int hoveredOccludedAt;
+
+        static bool IsStackedBelow(IntPtr h, IntPtr above)
+        {
+            if (h == IntPtr.Zero || above == IntPtr.Zero || !IsWindow(above)) return true;
+            IntPtr cur = GetWindow(h, 3); // GW_HWNDPREV
+            for (int guard = 0; cur != IntPtr.Zero && guard < 512; guard++)
+            {
+                if (cur == above) return true;
+                cur = GetWindow(cur, 3);
+            }
+            return false;
+        }
+
+        static bool StackWindow(IntPtr h, IntPtr after, bool wantTopmost, bool show, bool verifyAnchor)
+        {
+            uint flags = SWP_STACK | (show ? 0x0040u : 0u);
+            bool isTopmost = (GetWindowLong(h, -20) & 0x8) != 0;
+            bool specific = after != IntPtr.Zero && after != HWND_TOPMOST && after != HWND_NOTOPMOST;
+            if (wantTopmost)
+            {
+                if (!isTopmost || !specific) SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, specific ? SWP_STACK : flags);
+                if (specific) SetWindowPos(h, after, 0, 0, 0, 0, flags);
+            }
+            else
+            {
+                if (isTopmost || !specific) SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, specific ? SWP_STACK : flags);
+                if (specific) SetWindowPos(h, after, 0, 0, 0, 0, flags);
+            }
+            if (verifyAnchor && specific) return IsStackedBelow(h, after);
+            return true;
+        }
+
+        bool IsRealCoveringWindow(IntPtr w, Rectangle area)
+        {
+            if (w == IntPtr.Zero || w == Handle) return false;
+            if (layer != null && !layer.IsDisposed && w == layer.Handle) return false;
+            if (gpu != null && w == gpu.Handle) return false;
+            if (!IsWindowVisible(w) || IsIconic(w)) return false;
+
+            int cloaked;
+            if (DwmGetWindowAttribute(w, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+
+            int ex = GetWindowLong(w, -20);
+            if ((ex & 0x20) != 0 && (ex & 0x80000) != 0) return false; // click-through layered overlay (LiveBlur, HUDs, etc.)
+            if ((ex & 0x80000) != 0)
+            {
+                uint ck, lf; byte alpha;
+                if (GetLayeredWindowAttributes(w, out ck, out alpha, out lf) && (lf & 2) != 0 && alpha == 0) return false;
+            }
+
+            uint pid;
+            GetWindowThreadProcessId(w, out pid);
+            if (pid == Genie.SelfPid && !Genie.IsOwnAppWindow(w)) return false;
+
+            var clsSb = new System.Text.StringBuilder(64);
+            GetClassName(w, clsSb, clsSb.Capacity);
+            string cls = clsSb.ToString();
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd"
+                || cls == "ForegroundStaging" || cls == "EdgeUiInputTopWndClass"
+                || cls == "XamlExplorerHostIslandWindow" || cls == "IME" || cls == "MSCTFIME UI")
+                return false;
+
+            RECT r;
+            if (DwmGetWindowRect(w, 9, out r, 16) != 0 && !GetWindowRect(w, out r)) return false;
+            Rectangle wr = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            if (wr.Width <= 4 || wr.Height <= 4) return false;
+            Rectangle ov = Rectangle.Intersect(wr, area);
+            return ov.Width > 4 && ov.Height > 4;
+        }
+
+        // Walks z-order upwards from 'hwnd' to see if any real visible window overlaps 'area' above it.
+        void InspectOcclusion(IntPtr hwnd, Rectangle area, out bool targetTopmost, out IntPtr sameBandAnchor, out bool occludedByAny, out bool occludedBySameBand)
+        {
+            targetTopmost = (GetWindowLong(hwnd, -20) & 0x8) != 0;
+            sameBandAnchor = IntPtr.Zero;
+            occludedByAny = false;
+            occludedBySameBand = false;
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd) || area.Width <= 4 || area.Height <= 4) return;
+
+            IntPtr cur = GetWindow(hwnd, 3); // GW_HWNDPREV: towards top of z-order
+            for (int guard = 0; cur != IntPtr.Zero && guard < 256; guard++, cur = GetWindow(cur, 3))
+            {
+                if (!IsRealCoveringWindow(cur, area)) continue;
+                occludedByAny = true;
+                bool curTopmost = (GetWindowLong(cur, -20) & 0x8) != 0;
+                if (curTopmost == targetTopmost)
+                {
+                    occludedBySameBand = true;
+                    if (sameBandAnchor == IntPtr.Zero) sameBandAnchor = cur;
+                }
+            }
+        }
+
+        public bool HasSameBandAbove(IntPtr hwnd, Rectangle area)
+        {
+            bool tm, any, same; IntPtr anchor;
+            InspectOcclusion(hwnd, area, out tm, out anchor, out any, out same);
+            return same;
+        }
+
+        bool OverlapsDock(Rectangle area)
+        {
+            DockForm dock = DockForm.Instance;
+            return dock != null && dock.IsHandleCreated && dock.Bounds.IntersectsWith(area);
+        }
+
         public void Hover(IntPtr hwnd)
         {
             if (running || (hovering && armed == hwnd)) return;
@@ -1140,10 +1295,27 @@ namespace MacDock
             Rectangle seen;
             if (armed != hwnd) Arm(hwnd);
             if (!Armed(hwnd, out seen)) return;
-            Place(Rectangle.Intersect(seen, screen), hwnd, true);
+            Rectangle nowScreen = Screen.PrimaryScreen.Bounds;
+            if (nowScreen != screen) { screen = nowScreen; Bounds = nowScreen; }
+            Rectangle area = Rectangle.Intersect(seen, screen);
+            if (area.Width < 40 || area.Height < 40) { Unhover(); return; } // window is on a secondary display
+            bool targetTopmost, occludedByAny, occludedBySameBand;
+            IntPtr sameBandAnchor;
+            InspectOcclusion(hwnd, area, out targetTopmost, out sameBandAnchor, out occludedByAny, out occludedBySameBand);
+            if (occludedBySameBand)
+            {
+                // Another window in the same z-band lies above this one: never show a stand-in over it.
+                hoveredOccludedHwnd = hwnd;
+                hoveredOccludingAnchor = sameBandAnchor;
+                hoveredOccludedAt = Environment.TickCount;
+                Unhover();
+                return;
+            }
+            if (hoveredOccludedHwnd == hwnd) { hoveredOccludedHwnd = IntPtr.Zero; hoveredOccludingAnchor = IntPtr.Zero; }
+            Place(area, hwnd, true, targetTopmost);
             Cloak(false);
             hovering = true;
-            Copy(hwnd, true); // a click on the button is likely next
+            if (!occludedByAny && !OverlapsDock(area)) Copy(hwnd, true); // a click on the button is likely next
         }
 
         public void Unhover()
@@ -1166,12 +1338,11 @@ namespace MacDock
             if (DwmRegisterThumbnail(Handle, hwnd, out stand) != 0 || stand == IntPtr.Zero) { stand = IntPtr.Zero; return; }
             armed = hwnd;
             armedRect = seen;
-            Place(Rectangle.Intersect(seen, screen), hwnd, false);
         }
 
         // Puts the stand-in thumbnail where the window is, cuts the overlay to the window's shape and stacks it.
-        // underDock: below the dock even where the window reaches under it (nothing on screen may change).
-        void Place(Rectangle at, IntPtr hwnd, bool underDock)
+        // Non-topmost windows are stacked in the non-topmost band (HWND_NOTOPMOST) so topmost apps and the dock never flash.
+        void Place(Rectangle at, IntPtr hwnd, bool underDock, bool targetTopmost)
         {
             var props = new ThumbProps
             {
@@ -1197,15 +1368,22 @@ namespace MacDock
                 }
             }
             DwmUpdateThumbnailProperties(stand, ref props);
-            // Above the dock while copying when the window overlaps it, so the dock's icons do not end up in the copy.
-            DockForm dock = DockForm.Instance;
-            bool under = dock != null && dock.IsHandleCreated && (underDock || !dock.Bounds.IntersectsWith(at));
             // Only the window's own rounded rectangle belongs to the overlay (the rest of it would be black).
             int dpi = GetDpiForWindow(hwnd), round = IsZoomed(hwnd) || IsIconic(hwnd) && at == Screen.PrimaryScreen.WorkingArea ? 0 : 16 * (dpi > 0 ? dpi : 96) / 96;
             int edge = underDock ? 1 : 0; // while only hovering, the window's own one pixel outline stays in view
             SetWindowRgn(Handle, CreateRoundRectRgn(at.Left - screen.Left + edge, at.Top - screen.Top + edge, at.Right - screen.Left + 1 - edge, at.Bottom - screen.Top + 1 - edge, round, round), false);
-            // One native call shows and stacks it: Form.Show() costs tens of milliseconds, with nothing on screen meanwhile.
-            SetWindowPos(Handle, under ? dock.Handle : new IntPtr(-1), 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001 | 0x0040);
+            DockForm dock = DockForm.Instance;
+            IntPtr after;
+            if (targetTopmost)
+            {
+                bool under = dock != null && dock.IsHandleCreated && (underDock || !dock.Bounds.IntersectsWith(at));
+                after = under ? dock.Handle : HWND_TOPMOST;
+            }
+            else
+            {
+                after = HWND_NOTOPMOST;
+            }
+            StackWindow(Handle, after, targetTopmost, true, false);
         }
 
         public void Reveal() { Cloak(false); }
@@ -1215,7 +1393,6 @@ namespace MacDock
             if (running || armed != hwnd) return;
             Unhover();
             armedRect = seen;
-            Place(Rectangle.Intersect(seen, screen), hwnd, false);
         }
 
         public void Disarm() { if (!running) DropStand(); }
@@ -1304,7 +1481,7 @@ namespace MacDock
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
 
-        // The window's area as it is on screen, if no other window lies over any part of it.
+        // The window's area as it is on screen, if no other window or dock lies over any part of it.
         bool Uncovered(IntPtr hwnd, out Rectangle area)
         {
             Rectangle seen;
@@ -1312,6 +1489,11 @@ namespace MacDock
             if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || !Genie.VisibleRect(hwnd, out seen)) return false;
             area = Rectangle.Intersect(seen, screen);
             if (area.Width < 40 || area.Height < 40) return false;
+            if (OverlapsDock(area)) return false;
+            bool tm, occludedByAny, occludedBySameBand;
+            IntPtr anchor;
+            InspectOcclusion(hwnd, area, out tm, out anchor, out occludedByAny, out occludedBySameBand);
+            if (occludedByAny) return false;
             for (int i = 0; i < 7; i++)
                 for (int j = 0; j < 5; j++)
                     if (GetAncestor(WindowFromPoint(new Point(area.Left + 12 + (area.Width - 25) * i / 6, area.Top + 12 + (area.Height - 25) * j / 4)), 2) != hwnd) return false;
@@ -1506,19 +1688,74 @@ namespace MacDock
         // Starts the minimize effect. False when it cannot be done (the window then just minimizes).
         public bool Begin(IntPtr src, Rectangle restRect, Point icon)
         {
+            bool targetTopmost, occludedByAny, occludedBySameBand;
+            IntPtr sameBandAnchor;
+            Rectangle checkArea = Rectangle.Intersect(restRect, Screen.PrimaryScreen.Bounds);
+            InspectOcclusion(src, checkArea, out targetTopmost, out sameBandAnchor, out occludedByAny, out occludedBySameBand);
+            if (!occludedBySameBand && hoveredOccludedHwnd == src && hoveredOccludingAnchor != IntPtr.Zero
+                && unchecked(Environment.TickCount - hoveredOccludedAt) <= 1000
+                && IsRealCoveringWindow(hoveredOccludingAnchor, checkArea)
+                && ((GetWindowLong(hoveredOccludingAnchor, -20) & 0x8) != 0) == targetTopmost)
+            {
+                sameBandAnchor = hoveredOccludingAnchor;
+                occludedBySameBand = true;
+                occludedByAny = true;
+            }
+            if (hoveredOccludedHwnd == src) { hoveredOccludedHwnd = IntPtr.Zero; hoveredOccludingAnchor = IntPtr.Zero; }
+
             int radius;
             if (!Setup(src, restRect, icon, true, out radius)) return false;
-            // Show the window as one stand-in thumbnail exactly where it was, wait for DWM to compose it, then copy the
-            // screen on a worker thread so the copying never holds the frame loop.
+
+            flightTopmost = targetTopmost;
+            flightAfter = sameBandAnchor;
+            flightVerifyAnchor = sameBandAnchor != IntPtr.Zero;
+            bool overlapsDock = OverlapsDock(rest);
+
+            // Another window in the same z-band lies above this one: never raise a stand-in over it.
+            // Capture offscreen and stack the flight strictly below the covering window.
+            if (occludedBySameBand)
+            {
+                DropStand();
+                Cloak(true);
+                Snap off = TakeReady(src, rest) ?? SnapFromMinimizedOrDwm(src, rest, radius, !UseGpu);
+                if (off == null) return false;
+                running = true;
+                phase = 2;
+                if (!icon.IsEmpty)
+                {
+                    snap = off;
+                    keepSnap = true;
+                    Remember(src, off);
+                    StartPlaying();
+                    return phase == 3;
+                }
+                lock (gate) shot = off;
+                clock.Restart();
+                vsync.Wake();
+                watchdog.Stop();
+                watchdog.Start();
+                BeginInvoke(new Action(() => { if (phase == 2) Step(); }));
+                return true;
+            }
+
+            // Show the window as one stand-in thumbnail exactly where it was (stacked in the window's own band so
+            // topmost apps and the dock are never covered), then copy its pixels.
             running = true;
             phase = 2;
-            Place(rest, src, false);
+            Place(rest, src, true, targetTopmost);
             Cloak(false);
             standMs = since.ElapsedMilliseconds;
             Snap made = TakeReady(src, rest);
+            if (made == null && (occludedByAny || overlapsDock))
+            {
+                // A topmost window or the dock overlaps this window: grab offscreen instead of screen BitBlt so
+                // neither the covering window nor the dock is baked into the flying copy.
+                made = SnapFromMinimizedOrDwm(src, rest, radius, !UseGpu);
+                if (made == null) { running = false; phase = 0; Cloak(true); DropStand(); return false; }
+            }
             if (made != null)
             {
-                // Played from the ready copy as soon as the caller has said where to (the next message).
+                // Played from the ready/offscreen copy as soon as the caller has said where to (the next message).
                 lock (gate) shot = made;
                 clock.Restart();
                 vsync.Wake();
@@ -1552,12 +1789,40 @@ namespace MacDock
         }
 
         // Fallback minimize without showing the full-screen stand-in: uses ready copy, MinimizedDock snapshot, or offscreen DWM thumb.
-        public bool BeginFallback(IntPtr src, Rectangle restRect, Point icon)
+        public bool BeginFallback(IntPtr src, Rectangle restRect, Point icon, IntPtr previousFg = default(IntPtr))
         {
             int radius;
             if (!Setup(src, restRect, icon, true, out radius)) return false;
             DropStand();
             Cloak(true);
+
+            bool targetTopmost = (GetWindowLong(src, -20) & 0x8) != 0;
+            IntPtr anchor = IntPtr.Zero;
+            if (!IsIconic(src))
+            {
+                bool tm, any, same;
+                InspectOcclusion(src, rest, out tm, out anchor, out any, out same);
+                targetTopmost = tm;
+            }
+            if (anchor == IntPtr.Zero && hoveredOccludedHwnd == src && hoveredOccludingAnchor != IntPtr.Zero
+                && unchecked(Environment.TickCount - hoveredOccludedAt) <= 1000
+                && IsRealCoveringWindow(hoveredOccludingAnchor, rest)
+                && ((GetWindowLong(hoveredOccludingAnchor, -20) & 0x8) != 0) == targetTopmost)
+            {
+                anchor = hoveredOccludingAnchor;
+            }
+            else if (anchor == IntPtr.Zero && previousFg != IntPtr.Zero && previousFg != src
+                && IsRealCoveringWindow(previousFg, rest)
+                && ((GetWindowLong(previousFg, -20) & 0x8) != 0) == targetTopmost)
+            {
+                anchor = previousFg;
+            }
+            if (hoveredOccludedHwnd == src) { hoveredOccludedHwnd = IntPtr.Zero; hoveredOccludingAnchor = IntPtr.Zero; }
+
+            flightTopmost = targetTopmost;
+            flightAfter = anchor;
+            flightVerifyAnchor = anchor != IntPtr.Zero;
+
             Snap s = TakeReady(src, rest) ?? SnapFromMinimizedOrDwm(src, rest, radius, !UseGpu);
             if (s == null) return false;
             snap = s;
@@ -1602,22 +1867,30 @@ namespace MacDock
             }
         }
 
+        OffScreenThumbHost offHost;
+
         Snap GrabOffscreenThumb(IntPtr hwnd, Rectangle area, int radius, bool smaller)
         {
-            OffScreenThumbHost host = null;
             IntPtr thumb = IntPtr.Zero;
             try
             {
                 Rectangle vs = SystemInformation.VirtualScreen;
-                int w = Math.Max(40, Math.Min(area.Width, 960));
+                int w = Math.Max(40, Math.Min(area.Width, 1280));
                 int h = Math.Max(40, (int)Math.Round(w * (double)area.Height / Math.Max(1, area.Width)));
-                host = new OffScreenThumbHost { Bounds = new Rectangle(vs.Left - 3000, vs.Top, w, h) };
+                if (offHost == null || offHost.IsDisposed)
+                {
+                    offHost = new OffScreenThumbHost { Bounds = new Rectangle(vs.Left - 3000, vs.Top, w, h) };
+                    int noAnim = 1;
+                    DwmSetWindowAttribute(offHost.Handle, 3, ref noAnim, 4);
+                    offHost.Show();
+                }
+                OffScreenThumbHost host = offHost;
                 SZ srcSize;
                 if (DwmRegisterThumbnail(host.Handle, hwnd, out thumb) != 0 || thumb == IntPtr.Zero
                     || DwmQueryThumbnailSourceSize(thumb, out srcSize) != 0 || srcSize.cx < 40 || srcSize.cy < 40)
                     return null;
-                host.Show();
-                host.Bounds = new Rectangle(vs.Left - 3000, vs.Top, w, h);
+                if (host.Width != w || host.Height != h || host.Left != vs.Left - 3000 || host.Top != vs.Top)
+                    host.Bounds = new Rectangle(vs.Left - 3000, vs.Top, w, h);
                 var p = new ThumbProps
                 {
                     flags = TNP_DEST | TNP_OPACITY | TNP_VISIBLE,
@@ -1625,8 +1898,22 @@ namespace MacDock
                     opacity = 255,
                     visible = 1
                 };
+                RECT wr;
+                if (!IsIconic(hwnd) && (srcSize.cx != area.Width || srcSize.cy != area.Height)
+                    && GetWindowRect(hwnd, out wr) && wr.Right > wr.Left && wr.Bottom > wr.Top)
+                {
+                    int sl = Math.Max(0, Math.Min(srcSize.cx - 1, area.Left - wr.Left));
+                    int st = Math.Max(0, Math.Min(srcSize.cy - 1, area.Top - wr.Top));
+                    int sr = Math.Max(sl + 1, Math.Min(srcSize.cx, area.Right - wr.Left));
+                    int sb = Math.Max(st + 1, Math.Min(srcSize.cy, area.Bottom - wr.Top));
+                    if (sr - sl >= 40 && sb - st >= 40)
+                    {
+                        p.flags |= TNP_SOURCE;
+                        p.source = new RECT { Left = sl, Top = st, Right = sr, Bottom = sb };
+                    }
+                }
                 DwmUpdateThumbnailProperties(thumb, ref p);
-                for (int i = 0; i < 3; i++) DwmFlush();
+                DwmFlush();
                 using (var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
                 {
                     bool ok;
@@ -1643,7 +1930,6 @@ namespace MacDock
             finally
             {
                 if (thumb != IntPtr.Zero) try { DwmUnregisterThumbnail(thumb); } catch { }
-                if (host != null) try { host.Dispose(); } catch { }
             }
         }
 
@@ -1665,6 +1951,9 @@ namespace MacDock
             int radius;
             if (!Setup(src, restRect, icon, false, out radius)) return false;
             DropStand();
+            flightTopmost = (GetWindowLong(src, -20) & 0x8) != 0;
+            flightAfter = IntPtr.Zero;
+            flightVerifyAnchor = false;
             Snap c = TakeCached(src, rest) ?? SnapFromMinimizedOrDwm(src, rest, radius, !UseGpu);
             if (c == null) return false;
             snap = c;
@@ -1722,18 +2011,31 @@ namespace MacDock
             }
         }
 
-        // Hands the whole flight to the compositor. False: draw it on the processor instead.
-        bool StartGpu()
+        IntPtr FlightUnder()
         {
+            if (flightAfter != IntPtr.Zero && IsWindow(flightAfter)) return flightAfter;
+            if (!flightTopmost) return HWND_NOTOPMOST;
+            DockForm dock = DockForm.Instance;
+            return dock != null && dock.IsHandleCreated ? dock.Handle : HWND_TOPMOST;
+        }
+
+        // Hands the whole flight to the compositor. False: draw it on the processor instead.
+        bool StartGpu(out bool stackBlocked)
+        {
+            stackBlocked = false;
             if (!EnsureGpu()) return false;
             try
             {
-                DockForm dock = DockForm.Instance;
-                // Under the dock, so the window disappears into its icon.
-                IntPtr under = dock != null && dock.IsHandleCreated ? dock.Handle : new IntPtr(-1);
+                IntPtr under = FlightUnder();
                 double a = since.Elapsed.TotalMilliseconds;
-                gpu.Fly(snap.Bits[0], snap, screen, rest, target, IconSize, minimizing, fxStyle, minimizing ? minimizeMs : restoreMs, under);
+                bool ok = gpu.Fly(snap.Bits[0], snap, screen, rest, target, IconSize, minimizing, fxStyle, minimizing ? minimizeMs : restoreMs, under, flightTopmost, flightVerifyAnchor);
                 uploadMs = since.Elapsed.TotalMilliseconds - a;
+                if (!ok)
+                {
+                    // Could not stack below a covering window (e.g. elevated window): abort instead of flashing over it.
+                    stackBlocked = true;
+                    return false;
+                }
             }
             catch (Exception ex)
             {
@@ -1743,7 +2045,7 @@ namespace MacDock
                 return false;
             }
             // The stand-in stays right under the strips until their first frame is certainly on screen.
-            if (stand != IntPtr.Zero) SetWindowPos(Handle, gpu.Handle, 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001);
+            if (stand != IntPtr.Zero) StackWindow(Handle, gpu.Handle, flightTopmost, false, false);
             onGpu = true; flying = false;
             handover = stand != IntPtr.Zero ? HandoverFrames : 0;
             phase = 3;
@@ -1927,17 +2229,18 @@ namespace MacDock
             Rectangle iconBox = new Rectangle(target.X - 60, rest.Top - 8, 120, Math.Max(0, target.Y + 88 - rest.Top));
             baseRect = Rectangle.Intersect(screen, Rectangle.Union(Rectangle.Inflate(rest, 8, 0), iconBox));
             if (minimizing) snap.Into = target;
-            if (StartGpu()) return;
+            bool stackBlocked;
+            if (StartGpu(out stackBlocked)) return;
+            if (stackBlocked) { Cancel(); return; }
             if (!MakeDib(baseRect.Width, baseRect.Height)) { Cancel(); return; }
+            // Stack the layer strictly below any covering window BEFORE showing the first frame so it never flashes on top.
+            IntPtr after = FlightUnder();
+            if (!StackWindow(layer.Handle, after, flightTopmost, false, flightVerifyAnchor)) { Cancel(); return; }
             Draw(0, 1000.0 / 120 / (minimizing ? minimizeMs : restoreMs));
             if (!running) return;
-            DockForm dock = DockForm.Instance;
-            // Under the dock, so the window disappears into its icon.
-            IntPtr after = dock != null && dock.IsHandleCreated ? dock.Handle : new IntPtr(-1);
-            SetWindowPos(layer.Handle, after, 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001 | 0x0040);
             if (stand != IntPtr.Zero)
             {
-                SetWindowPos(Handle, layer.Handle, 0, 0, 0, 0, 0x0010 | 0x0002 | 0x0001); // the stand-in stays right under the first frame
+                StackWindow(Handle, layer.Handle, flightTopmost, false, false); // the stand-in stays right under the first frame
                 handover = HandoverFrames;
             }
             clock.Restart();
@@ -2242,6 +2545,7 @@ namespace MacDock
                 try { vsync.Dispose(); } catch { }
                 try { watchdog.Dispose(); } catch { }
                 try { if (layer != null) layer.Dispose(); } catch { }
+                try { if (offHost != null) { offHost.Dispose(); offHost = null; } } catch { }
                 lock (cache) { foreach (var kv in cache) { try { kv.Value.Dispose(); } catch { } } cache.Clear(); }
             }
             base.Dispose(disposing);

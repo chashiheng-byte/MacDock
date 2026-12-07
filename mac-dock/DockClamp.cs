@@ -24,6 +24,7 @@ namespace MacDock
         delegate bool EnumProc(IntPtr h, IntPtr l);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Win32.RECT r);
@@ -65,16 +66,20 @@ namespace MacDock
         static void Tick()
         {
             int top = Top;
-            if (top == 0 && BarBottom == 0) return; // not gated on Fullscreen.Active: a framed monitor-sized window counts as "fullscreen" there, but is exactly what we clamp; borderless ones are skipped per window below
+            if (top == 0 && BarBottom == 0) return;
+            if (Fullscreen.Exclusive()) return; // never move or resize windows while a D3D exclusive-fullscreen game owns the display
             Rectangle mon = Monitor;
+            IntPtr fg = Fullscreen.Active ? Win32.GetForegroundWindow() : IntPtr.Zero;
             var fix = new List<IntPtr>();
             lower.Clear();
             EnumWindows(delegate(IntPtr h, IntPtr l)
             {
                 if (!IsWindowVisible(h) || IsIconic(h)) return true;
+                if (fg != IntPtr.Zero && h == fg) return true; // active fullscreen game / video / F11 window: never clamp it
                 int ex = GetWindowLong(h, -20), st = GetWindowLong(h, -16);
                 if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;       // tool window (not app window)
-                if ((st & 0x00C00000) == 0 && (st & 0x00040000) == 0) return true; // no caption and no sizing frame: fullscreen/borderless, leave it
+                bool hasCaption = (st & 0x00C00000) == 0x00C00000;
+                if (!hasCaption && (st & 0x00040000) == 0) return true; // no full caption and no sizing frame: fullscreen/borderless, leave it
                 int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4);
                 if (cloaked != 0) return true;
                 if ((ex & 0x8) != 0 && !IsZoomed(h)) return true; // topmost popups/toasts (Drive notifications etc.): never move or resize
@@ -88,12 +93,22 @@ namespace MacDock
                 int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
                 if (!mon.Contains(cx, cy)) return true;
                 Win32.RECT wr; GetWindowRect(h, out wr); // outer rect includes the invisible resize border
+                // A non-zoomed window covering the whole monitor (borderless game, video fullscreen, browser F11) must never be moved or resized.
+                bool coversMonitor = wr.Left <= mon.Left && wr.Top <= mon.Top && wr.Right >= mon.Right && wr.Bottom >= mon.Bottom;
+                if (!IsZoomed(h) && coversMonitor) return true;
                 bool tall = IsZoomed(h) || (wr.Top <= mon.Top + 2 && wr.Bottom >= mon.Bottom - 2);
                 if (BarBottom > 0 && !IsZoomed(h) && r.Top < BarBottom && r.Bottom > BarBottom + 40) lower.Add(h);
                 if (top > 0 && r.Bottom > top + 1 && (tall || r.Top < top - 60)) fix.Add(h); // any normal window reaching into the strip (not only maximized ones)
                 else tries.Remove(h);
                 return true;
             }, IntPtr.Zero);
+
+            if (tries.Count > 32)
+            {
+                var dead = new List<IntPtr>();
+                foreach (IntPtr k in tries.Keys) if (!IsWindow(k)) dead.Add(k);
+                foreach (IntPtr k in dead) tries.Remove(k);
+            }
 
             if (lower.Count > 0 && (GetAsyncKeyState(0x01) & 0x8000) == 0) // not mid-drag
                 foreach (IntPtr h in lower)

@@ -54,17 +54,30 @@ namespace MacDock
         }
 
         // Wipes one band of a landed panel back to its bare shape: transparent outside the rounded corners, black inside.
-        // Clearing a rectangle to black left square corners where the band reached past the curve. Leaves g clipped to it.
+        // Uses a fast solid overwrite whenever the band lies safely inside the rounded corners (no full-panel Bezier AA pass).
         void ClearPanelBand(Graphics g, RectangleF band)
         {
             var pill = new RectangleF((CanvasW - (float)curW) / 2f, TopY + IdleYOff(), (float)curW, (float)curH);
+            float r = Math.Min(pill.Height / 2f, IslandTheme.PanelRadius) * 1.3f;
             g.SetClip(band);
+            if (band.Left >= pill.Left + 2f && band.Right <= pill.Right - 2f && band.Top >= pill.Top + r && band.Bottom <= pill.Bottom - r)
+            {
+                var oldComp = g.CompositingMode;
+                var oldSm = g.SmoothingMode;
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.SmoothingMode = SmoothingMode.None;
+                using (var fill = new SolidBrush(IslandTheme.Panel))
+                    g.FillRectangle(fill, band.X - 1f, band.Y - 1f, band.Width + 2f, band.Height + 2f);
+                g.CompositingMode = oldComp;
+                g.SmoothingMode = oldSm;
+                return;
+            }
             g.Clear(Color.Transparent);
             var smoothing = g.SmoothingMode;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (GraphicsPath shape = Continuous(pill, Math.Min(pill.Height / 2f, IslandTheme.PanelRadius)))
             using (var fill = new SolidBrush(IslandTheme.Panel))
-            g.FillPath(fill, shape);
+                g.FillPath(fill, shape);
             g.SmoothingMode = smoothing;
         }
 
@@ -176,26 +189,46 @@ namespace MacDock
         RectangleF togBand, ringsBand, shotsBand, panelLayout; // where each was last drawn (empty: not on screen)
         float togY;
 
-        void PaintEffects(int fx)
+        void PaintEffects(int fxMask)
         {
             double start = IslandTime.Now;
             DropContentCache();
-            RectangleF a = (fx & FxToggles) != 0 ? togBand : RectangleF.Empty, b = (fx & FxRings) != 0 ? ringsBand : RectangleF.Empty,
-                c = (fx & FxShots) != 0 ? shotsBand : RectangleF.Empty;
-            if (!a.IsEmpty) PaintBand(a, FxToggles);
-            if (!b.IsEmpty) PaintBand(b, FxRings);
-            if (!c.IsEmpty) PaintBand(c, FxShots);
+            RectangleF a = (fxMask & FxToggles) != 0 ? togBand : RectangleF.Empty;
+            RectangleF b = (fxMask & FxRings) != 0 ? ringsBand : RectangleF.Empty;
+            RectangleF c = (fxMask & FxShots) != 0 ? shotsBand : RectangleF.Empty;
+            if (a.IsEmpty && b.IsEmpty && c.IsEmpty) { frameCost = IslandTime.Now - start; return; }
+
+            float us = IslandCfg.Scale;
+            Rectangle dirtyUnion = Rectangle.Empty;
+            using (Graphics g = Graphics.FromImage(surface.Bitmap))
+            {
+                if (!a.IsEmpty) dirtyUnion = UnionDirty(dirtyUnion, PaintBandOn(g, us, a, FxToggles));
+                if (!b.IsEmpty) dirtyUnion = UnionDirty(dirtyUnion, PaintBandOn(g, us, b, FxRings));
+                if (!c.IsEmpty) dirtyUnion = UnionDirty(dirtyUnion, PaintBandOn(g, us, c, FxShots));
+            }
+            if (!dirtyUnion.IsEmpty)
+            {
+                if (fx != null) fx.Apply(surface, us, dirtyUnion);
+                if (!noPresent) surface.Present(Handle, Left, Top, 255, dirtyUnion);
+            }
             frameCost = IslandTime.Now - start;
         }
 
-        void PaintBand(RectangleF band, int which)
+        static Rectangle UnionDirty(Rectangle acc, Rectangle next)
         {
-            float us = IslandCfg.Scale;
+            if (next.IsEmpty) return acc;
+            return acc.IsEmpty ? next : Rectangle.Union(acc, next);
+        }
+
+        Rectangle PaintBandOn(Graphics g, float us, RectangleF band, int which)
+        {
             // Inset from the sides, so the pill's rim and glow are left alone.
             RectangleF inner = RectangleF.FromLTRB(band.Left + 8, band.Top, band.Right - 8, band.Bottom);
+            if (inner.Width <= 0 || inner.Height <= 0) return Rectangle.Empty;
             Rectangle pixels = Rectangle.Ceiling(new RectangleF(inner.X * us, inner.Y * us, inner.Width * us, inner.Height * us));
             int keep = hits.Count; // the hit rects from the full paint stay as they are
-            using (Graphics g = Graphics.FromImage(surface.Bitmap))
+            var state = g.Save();
+            try
             {
                 g.ScaleTransform(us, us);
                 ClearPanelBand(g, inner);
@@ -232,10 +265,13 @@ namespace MacDock
                         }
                     }
             }
-            inTile = false;
-            if (hits.Count > keep) hits.RemoveRange(keep, hits.Count - keep);
-            if (fx != null) fx.Apply(surface, us, pixels);
-            if (!noPresent) surface.Present(Handle, Left, Top, 255, pixels);
+            finally
+            {
+                inTile = false;
+                g.Restore(state);
+                if (hits.Count > keep) hits.RemoveRange(keep, hits.Count - keep);
+            }
+            return pixels;
         }
 
         // ---------- the closed pill with a song playing: only the bars move ----------

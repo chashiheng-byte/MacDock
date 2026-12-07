@@ -191,7 +191,7 @@ namespace MacDock
             HubToggle(c, "Group notifications by app", "island-notifs-group", true);
             HubToggle(c, "Show sender photos", "island-sender-photos", true);
             HubToggle(c, "Initials avatar fallback", "island-initials-avatar", true);
-            HubToggle(c, "Quick look on tap (instead of opening the app)", "island-quicklook", true);
+            HubToggle(c, "Quick look on tap (instead of opening the app)", "island-quicklook", false);
             HubToggle(c, "Swipe a notification right to snooze its app for 1 hour", "island-snooze", true);
             Info(c, "Quick reply", "Unavailable");
             Link(c, "Windows notification settings", null, () => SetUi.OpenTarget("ms-settings:notifications"));

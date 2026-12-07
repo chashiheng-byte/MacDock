@@ -237,6 +237,8 @@ namespace MacDock
         void OnNotification(NotificationInfo n)
         {
             IslandRules.Saw(n.App);
+            // Never pop topmost banners or island alerts over a fullscreen game / video; history keeps them for later.
+            if (Fullscreen.Active || Fullscreen.Exclusive()) return;
             if (ToastMirror.On) // top-right banner, alone or beside the Island pop
             {
                 if (IslandRules.Listed(n) && IslandRules.Allows("notif"))
@@ -541,7 +543,13 @@ namespace MacDock
             bool iconBusy = stackBusy || otherBusy;
             fxSliding = stackBusy || tabsBusy;
             bool cached = sizing && !iconBusy && !swipeBusy && !dragging && !dragDirty;
-            int fx = cached ? 0 : (StepToggles(dt) ? FxToggles : 0) | (StepRings(dt) ? FxRings : 0) | (StepShots(dt) ? FxShots : 0);
+            bool stepTog = !cached && StepToggles(dt);
+            bool stepRng = !cached && StepRings(dt);
+            bool stepSht = !cached && StepShots(dt);
+            int fx = cached ? 0
+                : ((stepTog && (!landed || !togBand.IsEmpty)) ? FxToggles : 0)
+                | ((stepRng && (!landed || !ringsBand.IsEmpty)) ? FxRings : 0)
+                | ((stepSht && (!landed || !shotsBand.IsEmpty)) ? FxShots : 0);
             bool still = springW.IsSettled(targetW, 0.3) && springH.IsSettled(targetH, 0.3) && !swipeBusy;
             if (still) { springW.Snap(targetW); springH.Snap(targetH); }
             bool settled = still && !iconBusy && fx == 0 && !editing && !tabsBusy && demoStart < 0;
@@ -1259,6 +1267,21 @@ namespace MacDock
             base.WndProc(ref m);
         }
 
+        static bool IsUsableAppWindow(IntPtr h)
+        {
+            if (h == IntPtr.Zero || !NativeMethods.IsWindow(h) || !NativeMethods.IsWindowVisible(h)) return false;
+            int cloaked;
+            if (NativeMethods.DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+            int ex = NativeMethods.GetWindowLong(h, -20);
+            if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return false; // WS_EX_TOOLWINDOW without WS_EX_APPWINDOW
+            if (NativeMethods.IsIconic(h)) return true; // minimized main window can be restored by WinUtil.Focus
+            Win32.RECT r;
+            if (!NativeMethods.GetWindowRect(h, out r)) return false;
+            int w = r.Right - r.Left, hh = r.Bottom - r.Top;
+            if ((ex & 0x8) != 0 && (w <= 560 && hh <= 360)) return false; // transient topmost notification popup
+            return w > 200 && hh > 150;
+        }
+
         // Marks the notification (and same-app unread count) read immediately on the UI thread, then activates the
         // target app on a background STA thread so clicking a toast or alert never stalls MacDock.
         internal void OpenNotificationAsync(NotificationInfo n)
@@ -1268,7 +1291,11 @@ namespace MacDock
             Feed.MarkAppRead(n.App, n.AppId);
             var th = new System.Threading.Thread(() =>
             {
-                try { ActivateOwner(n); }
+                try
+                {
+                    bool ok = ActivateOwner(n);
+                    if (!ok) Program.Log("notif activate: could not find/open app=" + (n.App ?? "") + " id=" + (n.AppId ?? ""));
+                }
                 catch (Exception ex) { Program.Log("notif activate: " + ex.Message); }
             }) { IsBackground = true };
             th.SetApartmentState(System.Threading.ApartmentState.STA);
@@ -1279,42 +1306,61 @@ namespace MacDock
         // sender can't be worked out, so the notification is kept.
         bool ActivateOwner(NotificationInfo n)
         {
-            if (n != null && n.WindowHandle != IntPtr.Zero && NativeMethods.IsWindow(n.WindowHandle) && NativeMethods.IsWindowVisible(n.WindowHandle))
+            if (n != null && IsUsableAppWindow(n.WindowHandle))
             {
                 WinUtil.Focus(n.WindowHandle);
                 return true;
             }
             string id = n == null ? null : n.AppId;
             if (n != null && TrayIcons.TryWakeRunningApp(id, n.App)) return true;
-            if (string.IsNullOrEmpty(id)) return false;
             try
             {
-                // A toast that carries a link opens it (WhatsApp, Telegram and Teams style deep links); a toast that carries
-                // an activation argument has the app launched with that same argument, so it opens the right chat.
-                if (!string.IsNullOrEmpty(n.Launch))
+                if (!string.IsNullOrEmpty(id))
                 {
-                    Uri link;
-                    bool protocol = string.Equals(n.ActivationType, "protocol", StringComparison.OrdinalIgnoreCase);
-                    if ((protocol || Uri.IsWellFormedUriString(n.Launch, UriKind.Absolute)) && Pwa.IsSafeLink(n.Launch, out link))
+                    // A toast that carries a link opens it (WhatsApp, Telegram and Teams style deep links); a toast that carries
+                    // an activation argument has the app launched with that same argument, so it opens the right chat.
+                    if (!string.IsNullOrEmpty(n.Launch))
                     {
-                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true }); return true; }
-                        catch { }
+                        Uri link;
+                        bool protocol = string.Equals(n.ActivationType, "protocol", StringComparison.OrdinalIgnoreCase);
+                        if ((protocol || Uri.IsWellFormedUriString(n.Launch, UriKind.Absolute)) && Pwa.IsSafeLink(n.Launch, out link))
+                        {
+                            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link.AbsoluteUri) { UseShellExecute = true }); return true; }
+                            catch { }
+                        }
+                        else if (!protocol)
+                        {
+                            bool installed;
+                            lock (AppDirectory.Names) installed = AppDirectory.Names.ContainsKey(id);
+                            // Only Store apps (their id has "!") take an argument this way; others just get opened below.
+                            if (installed && id.IndexOf('!') > 0 && Pwa.ActivateWithArguments(id, n.Launch)) return true;
+                        }
                     }
-                    else if (!protocol)
-                    {
-                        bool installed;
-                        lock (AppDirectory.Names) installed = AppDirectory.Names.ContainsKey(id);
-                        // Only Store apps (their id has "!") take an argument this way; others just get opened below.
-                        if (installed && id.IndexOf('!') > 0 && Pwa.ActivateWithArguments(id, n.Launch)) return true;
-                    }
+
+                    IntPtr window = Pwa.FindWindow(id, true); // windows carry the AppUserModelID their toasts use
+                    if (window != IntPtr.Zero) { WinUtil.Focus(window); return true; }
                 }
 
-                IntPtr window = Pwa.FindWindow(id, true); // windows carry the AppUserModelID their toasts use
-                if (window != IntPtr.Zero) { WinUtil.Focus(window); return true; }
-
                 string target = null;
-                lock (AppDirectory.Names) if (AppDirectory.Names.ContainsKey(id)) target = ShellIcons.AppsFolderPrefix + id;
-                if (target == null && (id.IndexOf('\\') >= 0 || id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) && System.IO.File.Exists(id)) target = id;
+                if (!string.IsNullOrEmpty(id))
+                {
+                    lock (AppDirectory.Names) if (AppDirectory.Names.ContainsKey(id)) target = ShellIcons.AppsFolderPrefix + id;
+                    if (target == null && (id.IndexOf('\\') >= 0 || id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) && System.IO.File.Exists(id)) target = id;
+                }
+                if (target == null && n != null && !string.IsNullOrEmpty(n.App))
+                {
+                    lock (AppDirectory.Names)
+                    {
+                        foreach (KeyValuePair<string, string> app in AppDirectory.Apps)
+                        {
+                            if (string.Equals(app.Key, n.App, StringComparison.OrdinalIgnoreCase))
+                            {
+                                target = ShellIcons.AppsFolderPrefix + app.Value;
+                                break;
+                            }
+                        }
+                    }
+                }
                 return target != null && Pwa.Launch(target);
             }
             catch { return false; }
@@ -1423,13 +1469,17 @@ namespace MacDock
                 }
             }
 
-            // A click on a notification shows its quick look; with that off, it opens the app and the notification goes away.
+            // A click on a notification opens the app directly (or shows Quick Look when explicitly enabled in Settings).
             if (mode == Mode.Panel)
             {
                 foreach (RowRect r in rowRects)
                 {
                     if (!r.Rect.Contains(e.Location)) continue;
-                    if (!NotifExpand(r.N) && !QuickLook(r.N)) OpenNotificationAsync(r.N);
+                    if (!NotifExpand(r.N) && !QuickLook(r.N))
+                    {
+                        ClosePanel();
+                        OpenNotificationAsync(r.N);
+                    }
                     Wake();
                     return;
                 }

@@ -32,10 +32,20 @@ namespace MacDock
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
         [DllImport("dwmapi.dll", EntryPoint = "#113")] static extern int DwmpActivateLivePreview(bool enable, IntPtr peekWnd, IntPtr topmostWnd, int type, IntPtr reserved);
 
-        const int XSize = 24;
-        const int TileW = 260, ThumbH = 150, TitleH = 30, Pad = 10, Gap = 8, Radius = 14;
+        const int BaseXSize = 22;
+        const int BaseTileW = 260, BaseThumbH = 150, BaseTitleH = 30, BasePad = 10, BaseGap = 8, BaseRadius = 15;
 
-        sealed class Tile { public IntPtr Window, Thumb; public Rectangle Cell, Box; public string Title; public bool Minimized; }
+        readonly float sc;
+        int S(int v) { return (int)Math.Round(v * sc); }
+        int XSize { get { return S(BaseXSize); } }
+        int TileW { get { return S(BaseTileW); } }
+        int ThumbH { get { return S(BaseThumbH); } }
+        int TitleH { get { return S(BaseTitleH); } }
+        int Pad { get { return S(BasePad); } }
+        int Gap { get { return S(BaseGap); } }
+        int Radius { get { return S(BaseRadius); } }
+
+        sealed class Tile { public IntPtr Window, Thumb; public Rectangle Cell, Box; public string Title; public bool Minimized; public Bitmap MinShot; }
 
         readonly List<Tile> tiles = new List<Tile>();
         readonly Bitmap appIcon;
@@ -115,14 +125,20 @@ namespace MacDock
         public WindowPreview(List<IntPtr> windows, Bitmap icon, Point anchorTopCenter, Action<IntPtr> focus, Func<Point, bool> keepOpen, Action closed)
         {
             this.appIcon = icon; this.focus = focus; this.keepOpen = keepOpen; this.closed = closed;
+            this.sc = Dpi.Of(Screen.FromPoint(anchorTopCenter));
             FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
 
-            var sb = new StringBuilder(256);
             foreach (IntPtr h in windows)
             {
                 if (!NativeMethods.IsWindow(h)) continue;
-                sb.Clear(); Win32.GetWindowText(h, sb, sb.Capacity);
-                tiles.Add(new Tile { Window = h, Title = sb.ToString(), Minimized = NativeMethods.IsIconic(h) });
+                bool isMin = NativeMethods.IsIconic(h);
+                tiles.Add(new Tile
+                {
+                    Window = h,
+                    Title = WinUtil.TitleOf(h),
+                    Minimized = isMin,
+                    MinShot = isMin ? MinimizedDock.CopyShot(h) : null
+                });
             }
             anchor = anchorTopCenter;
             Layout(false);
@@ -137,7 +153,7 @@ namespace MacDock
         {
             int n = Math.Max(1, tiles.Count);
             Rectangle area = Screen.FromPoint(anchor).Bounds;
-            int perRow = Math.Max(1, Math.Min(n, (area.Width - 40 - Pad * 2 + Gap) / (TileW + Gap)));
+            int perRow = Math.Max(1, Math.Min(n, (area.Width - S(40) - Pad * 2 + Gap) / (TileW + Gap)));
             int rowsN = (n + perRow - 1) / perRow;
             int cellH = TitleH + ThumbH;
             int width = Pad * 2 + perRow * TileW + (perRow - 1) * Gap;
@@ -155,10 +171,10 @@ namespace MacDock
             Bounds = new Rectangle(left, top, width, height);
         }
 
-        // Close button: right end of the tile's title row, like the Windows taskbar preview.
+        // Close button: right end of the tile's title row, circular macOS badge.
         Rectangle XRect(Tile t)
         {
-            return new Rectangle(t.Cell.Right - XSize - 6, t.Cell.Top + (TitleH - XSize) / 2 + 2, XSize, XSize);
+            return new Rectangle(t.Cell.Right - XSize - S(7), t.Cell.Top + (TitleH - XSize) / 2 + S(1), XSize, XSize);
         }
 
         static void NoPeek(IntPtr h) { try { int v = 1; DwmSetWindowAttribute(h, 12, ref v, 4); } catch { } } // DWMWA_EXCLUDED_FROM_PEEK
@@ -203,6 +219,7 @@ namespace MacDock
             Tile t = tiles[i];
             if (slideAt != DateTime.MinValue) { slideAt = DateTime.MinValue; timer.Interval = 30; Location = home; }
             if (t.Thumb != IntPtr.Zero) { DwmUnregisterThumbnail(t.Thumb); t.Thumb = IntPtr.Zero; }
+            if (t.MinShot != null) { t.MinShot.Dispose(); t.MinShot = null; }
             tiles.RemoveAt(i);
             hover = -1; xHot = false;
             if (tiles.Count == 0) { Close(); return; }
@@ -307,14 +324,15 @@ namespace MacDock
             {
                 SIZE src;
                 IntPtr th;
+                int cornerR = S(10);
                 if (t.Thumb != IntPtr.Zero && t.Box.Width > 0) // already registered: only the region changes
                 {
-                    IntPtr r0 = CreateRoundRectRgn(t.Box.Left, t.Box.Top, t.Box.Right + 1, t.Box.Bottom + 1, 10, 10);
+                    IntPtr r0 = CreateRoundRectRgn(t.Box.Left, t.Box.Top, t.Box.Right + 1, t.Box.Bottom + 1, cornerR, cornerR);
                     CombineRgn(region, region, r0, 2); DeleteObject(r0);
                     continue;
                 }
-                if (DwmRegisterThumbnail(host.Handle, t.Window, out th) != 0) { t.Minimized = true; continue; }
-                if (DwmQueryThumbnailSourceSize(th, out src) != 0 || src.cx <= 0 || src.cy <= 0) { DwmUnregisterThumbnail(th); t.Minimized = true; continue; }
+                if (DwmRegisterThumbnail(host.Handle, t.Window, out th) != 0) { t.Minimized = true; if (t.MinShot == null) t.MinShot = MinimizedDock.CopyShot(t.Window); continue; }
+                if (DwmQueryThumbnailSourceSize(th, out src) != 0 || src.cx <= 0 || src.cy <= 0) { DwmUnregisterThumbnail(th); t.Minimized = true; if (t.MinShot == null) t.MinShot = MinimizedDock.CopyShot(t.Window); continue; }
                 t.Thumb = th;
                 t.Box = Box(t, src.cx, src.cy);
                 var p = new THUMBPROPS
@@ -324,7 +342,7 @@ namespace MacDock
                     opacity = 255, fVisible = 1
                 };
                 DwmUpdateThumbnailProperties(th, ref p);
-                IntPtr r = CreateRoundRectRgn(t.Box.Left, t.Box.Top, t.Box.Right + 1, t.Box.Bottom + 1, 10, 10);
+                IntPtr r = CreateRoundRectRgn(t.Box.Left, t.Box.Top, t.Box.Right + 1, t.Box.Bottom + 1, cornerR, cornerR);
                 CombineRgn(region, region, r, 2); // RGN_OR
                 DeleteObject(r);
             }
@@ -332,9 +350,9 @@ namespace MacDock
         }
 
         // Fits the window's picture inside the tile's thumbnail area, keeping its aspect ratio.
-        static Rectangle Box(Tile t, int sw, int sh)
+        Rectangle Box(Tile t, int sw, int sh)
         {
-            int areaW = TileW - 20, areaH = ThumbH - 10;
+            int areaW = TileW - S(20), areaH = ThumbH - S(10);
             double s = Math.Min(Math.Min((double)areaW / sw, (double)areaH / sh), 1.0);
             int w = Math.Max(1, (int)(sw * s)), h = Math.Max(1, (int)(sh * s));
             return new Rectangle(t.Cell.Left + (TileW - w) / 2, t.Cell.Top + TitleH + (areaH - h) / 2, w, h);
@@ -343,6 +361,7 @@ namespace MacDock
         DateTime lastX = DateTime.MinValue;
         void Poll()
         {
+            if (Fullscreen.Active) { Close(); return; }
             NativeMethods.POINT p; NativeMethods.GetCursorPos(out p);
             Point sp = new Point(p.X, p.Y);
             Rectangle zone = Rectangle.Inflate(Bounds, 6, 0);
@@ -453,42 +472,78 @@ namespace MacDock
                 for (int i = 0; i < tiles.Count; i++)
                 {
                     Tile t = tiles[i];
-                    using (GraphicsPath gp = Layered.RoundedRect(new RectangleF(t.Cell.Left, t.Cell.Top, t.Cell.Width, t.Cell.Height), 10))
-                    using (var b = new SolidBrush(i == hover ? hotFill : tileFill))
-                        g.FillPath(b, gp);
-                    if (t.Minimized && appIcon != null) // nothing to mirror while minimized: show the app icon instead
-                        g.DrawImage(appIcon, new Rectangle(t.Cell.Left + (TileW - 56) / 2, t.Cell.Top + TitleH + (ThumbH - 56) / 2, 56, 56));
-                    int tx = t.Cell.Left + 10;
-                    if (appIcon != null) { g.DrawImage(appIcon, new Rectangle(tx, t.Cell.Top + (TitleH - 16) / 2 + 2, 16, 16)); tx += 24; }
+                    bool isHot = i == hover;
+                    var cellF = new RectangleF(t.Cell.Left, t.Cell.Top, t.Cell.Width, t.Cell.Height);
+                    using (GraphicsPath gp = Layered.RoundedRect(cellF, S(11)))
+                    {
+                        using (var b = new SolidBrush(isHot ? hotFill : tileFill))
+                            g.FillPath(b, gp);
+                        if (isHot)
+                        {
+                            using (var rimPen = new Pen(light ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(68, 255, 255, 255), 1f))
+                                g.DrawPath(rimPen, gp);
+                        }
+                    }
+                    if (t.Minimized)
+                    {
+                        if (t.MinShot != null)
+                        {
+                            Rectangle shotBox = Box(t, t.MinShot.Width, t.MinShot.Height);
+                            using (GraphicsPath sp = Layered.RoundedRect(shotBox, S(8)))
+                            {
+                                g.SetClip(sp);
+                                g.DrawImage(t.MinShot, shotBox);
+                                g.ResetClip();
+                                using (var spRim = new Pen(Color.FromArgb(40, 255, 255, 255), 1f))
+                                    g.DrawPath(spRim, sp);
+                            }
+                            if (appIcon != null)
+                            {
+                                int badge = S(24);
+                                g.DrawImage(appIcon, new Rectangle(shotBox.Right - badge + S(4), shotBox.Bottom - badge + S(4), badge, badge));
+                            }
+                        }
+                        else if (appIcon != null)
+                        {
+                            int ico = S(56);
+                            g.DrawImage(appIcon, new Rectangle(t.Cell.Left + (TileW - ico) / 2, t.Cell.Top + TitleH + (ThumbH - ico) / 2, ico, ico));
+                        }
+                    }
+                    int tx = t.Cell.Left + S(10), smIco = S(16);
+                    if (appIcon != null) { g.DrawImage(appIcon, new Rectangle(tx, t.Cell.Top + (TitleH - smIco) / 2 + S(1), smIco, smIco)); tx += smIco + S(8); }
+                    string safeTitle = Typography.Safe(string.IsNullOrEmpty(t.Title) ? AppLanguage.Text("Window") : t.Title);
                     using (var tb = new SolidBrush(text))
-                        g.DrawStringAA(t.Title, font, tb, new RectangleF(tx, t.Cell.Top + 2, t.Cell.Right - tx - (i == hover && !dragMode ? XSize + 10 : 8), TitleH), fmt);
+                        g.DrawStringAA(safeTitle, font, tb, new RectangleF(tx, t.Cell.Top + S(1), t.Cell.Right - tx - (isHot && !dragMode ? XSize + S(12) : S(8)), TitleH), fmt);
                 }
             }
             surface.Present(Handle, Left, Top, (byte)curAlpha);
             DrawX();
         }
 
-        // The close button lives on its own topmost layered window above the thumbnail layer (DWM thumbnails can't be clipped).
+        // The close button lives on its own topmost layered window above the thumbnail layer (macOS circular glass/coral badge).
         void DrawX()
         {
             if (xo == null || !xo.IsHandleCreated) return;
-            if (xs == null) xs = new Surface(XSize + 2, XSize + 2);
+            if (xs == null || xs.Width != XSize + 2) { if (xs != null) xs.Dispose(); xs = new Surface(XSize + 2, XSize + 2); }
             bool show = hover >= 0 && hover < tiles.Count && !dragMode;
             if (!show) { xs.Present(xo.Handle, xo.Left, xo.Top, 0); return; }
             Rectangle x = XRect(tiles[hover]);
             using (Graphics g = xs.Begin())
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                var r = new Rectangle(1, 1, XSize, XSize);
-                if (xHot)
-                    using (GraphicsPath gp = Layered.RoundedRect(new RectangleF(r.Left, r.Top, r.Width, r.Height), 6))
-                    using (var xb = new SolidBrush(Color.FromArgb(255, 232, 17, 35))) g.FillPath(xb, gp);
-                Color gc = xHot ? Color.White : (Theme.Light ? Color.FromArgb(28, 28, 30) : Color.FromArgb(240, 240, 244));
-                using (var xp = new Pen(gc, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                var r = new RectangleF(1.5f, 1.5f, XSize - 1f, XSize - 1f);
+                Color badgeFill = xHot
+                    ? Color.FromArgb(242, 255, 69, 58)
+                    : (Theme.Light ? Color.FromArgb(28, 0, 0, 0) : Color.FromArgb(46, 255, 255, 255));
+                using (var xb = new SolidBrush(badgeFill)) g.FillEllipse(xb, r);
+                using (var rim = new Pen(xHot ? Color.FromArgb(80, 255, 255, 255) : Color.FromArgb(36, 255, 255, 255), 1f))
+                    g.DrawEllipse(rim, r);
+                Color gc = xHot ? Color.White : (Theme.Light ? Color.FromArgb(48, 48, 52) : Color.FromArgb(236, 236, 242));
+                using (var xp = new Pen(gc, Math.Max(1.4f, 1.45f * sc)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
-                    float m = XSize * 0.33f;
-                    g.DrawLine(xp, r.Left + m, r.Top + m, r.Right - m, r.Bottom - m);
-                    g.DrawLine(xp, r.Right - m, r.Top + m, r.Left + m, r.Bottom - m);
+                    float m = XSize * 0.34f;
+                    g.DrawLine(xp, 1f + m, 1f + m, 1f + XSize - m, 1f + XSize - m);
+                    g.DrawLine(xp, 1f + XSize - m, 1f + m, 1f + m, 1f + XSize - m);
                 }
             }
             xs.Present(xo.Handle, Left + x.Left - 1, Top + x.Top - 1, (byte)curAlpha);
@@ -509,7 +564,17 @@ namespace MacDock
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); if (slider != null) slider.Dispose();host.Dispose(); if (surface != null) surface.Dispose(); if (backdrop != null) backdrop.Dispose(); }
+            if (disposing)
+            {
+                timer.Dispose();
+                if (slider != null) slider.Dispose();
+                host.Dispose();
+                if (xo != null) xo.Dispose();
+                if (xs != null) xs.Dispose();
+                if (surface != null) surface.Dispose();
+                if (backdrop != null) backdrop.Dispose();
+                foreach (Tile t in tiles) if (t.MinShot != null) { t.MinShot.Dispose(); t.MinShot = null; }
+            }
             base.Dispose(disposing);
         }
 
