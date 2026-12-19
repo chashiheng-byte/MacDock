@@ -149,9 +149,91 @@ pub struct App {
     pub lspick: localsend::Picker,
 }
 
-static mut APP: *mut App = std::ptr::null_mut();
+thread_local! {
+    static APP_PTR: std::cell::Cell<*mut App> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+    static APP_BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFERRED_UI: std::cell::RefCell<std::collections::VecDeque<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+struct AppBorrowGuard;
+impl Drop for AppBorrowGuard {
+    fn drop(&mut self) {
+        APP_BORROWED.with(|b| b.set(false));
+    }
+}
+
+pub fn app_ready() -> bool {
+    APP_PTR.with(|p| !p.get().is_null())
+}
+
+pub fn is_app_borrowed() -> bool {
+    APP_BORROWED.with(|b| b.get())
+}
+
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> R {
+    let ptr = APP_PTR.with(|p| p.get());
+    assert!(!ptr.is_null(), "App accessed before initialization");
+    APP_BORROWED.with(|b| {
+        assert!(!b.get(), "Reentrant mutable borrow of App detected");
+        b.set(true);
+    });
+    let _guard = AppBorrowGuard;
+    // SAFETY: 单 UI 线程持有 APP_PTR，且通过 APP_BORROWED 守卫保证无嵌套 with_app 可变借用。
+    let app_ref = unsafe { &mut *ptr };
+    f(app_ref)
+}
+
+pub fn try_with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    let ptr = APP_PTR.with(|p| p.get());
+    if ptr.is_null() {
+        return None;
+    }
+    let already = APP_BORROWED.with(|b| {
+        if b.get() {
+            true
+        } else {
+            b.set(true);
+            false
+        }
+    });
+    if already {
+        return None;
+    }
+    let _guard = AppBorrowGuard;
+    // SAFETY: 同 with_app，已校验无重入借用。
+    let app_ref = unsafe { &mut *ptr };
+    Some(f(app_ref))
+}
+
+pub fn ui_scale() -> f32 {
+    try_with_app(|a| a.scale).unwrap_or_else(dpi_scale)
+}
+
+pub fn post_ui(f: impl FnOnce() + 'static) {
+    DEFERRED_UI.with(|q| q.borrow_mut().push_back(Box::new(f)));
+    let m = MSG_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if m != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(m as *mut _)), WM_DEFERRED_UI, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn drain_deferred_ui() {
+    loop {
+        let next = DEFERRED_UI.with(|q| q.borrow_mut().pop_front());
+        let Some(task) = next else { break };
+        if catch_unwind(AssertUnwindSafe(task)).is_err() {
+            log("PANIC in deferred UI task");
+        }
+    }
+}
+
 pub fn app() -> &'static mut App {
-    unsafe { &mut *APP }
+    let ptr = APP_PTR.with(|p| p.get());
+    assert!(!ptr.is_null(), "App accessed before initialization");
+    unsafe { &mut *ptr }
 }
 
 static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -173,7 +255,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, ev: u32, hwnd: HWND, id_o
 
 pub unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let id = GetWindowLongPtrW(h, GWLP_USERDATA);
-    if id == 0 || APP.is_null() {
+    if id == 0 || !app_ready() {
         return DefWindowProcW(h, m, wp, lp);
     }
     let r = catch_unwind(AssertUnwindSafe(|| match id {
@@ -222,6 +304,55 @@ pub fn refresh_windows() {
 }
 
 unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if m == WM_DEFERRED_UI {
+        drain_deferred_ui();
+        return LRESULT(0);
+    }
+    if m == 0x004A {
+        // WM_COPYDATA from `MacDock.exe --send <file>` (Explorer verb)
+        let cds = lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT;
+        if !cds.is_null() && (*cds).dwData == 1 {
+            let s = std::slice::from_raw_parts((*cds).lpData as *const u16, (*cds).cbData as usize / 2);
+            let p = from_wide(s);
+            if !p.is_empty() {
+                post_ui(move || localsend::open_picker(vec![p]));
+            }
+        }
+        return LRESULT(1);
+    }
+    if m == WM_APP_QUIT {
+        do_quit();
+        return LRESULT(0);
+    }
+    if m == WM_TIMER {
+        beat();
+        match wp.0 {
+            T_REFRESH => {
+                let _ = KillTimer(Some(h), T_REFRESH);
+                MSG_HWND_TIMER.store(false, std::sync::atomic::Ordering::SeqCst);
+                DIRTY.store(false, std::sync::atomic::Ordering::SeqCst);
+                refresh_windows();
+                return LRESULT(0);
+            }
+            T_RESUME => {
+                let _ = KillTimer(Some(h), T_RESUME);
+                resume_recover();
+                return LRESULT(0);
+            }
+            T_TRIGGER => {
+                test_trigger();
+                return LRESULT(0);
+            }
+            T_FANHOVER => {
+                let _ = KillTimer(Some(h), T_FANHOVER);
+                if let Some((key, kind)) = try_with_app(|a| a.dock.take_fan_hover_target()).flatten() {
+                    dock::launch_item_by_key(&key, kind, false);
+                }
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+    }
     let a = app();
     if m != 0 && m == TB_MSG.load(std::sync::atomic::Ordering::Relaxed) {
         // "TaskbarCreated": Explorer restarted and forgot our auto-hide state
@@ -278,18 +409,6 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             LRESULT(0)
         }
-        0x004A => {
-            // WM_COPYDATA from `MacDock.exe --send <file>` (Explorer verb)
-            let cds = lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT;
-            if !cds.is_null() && (*cds).dwData == 1 {
-                let s = std::slice::from_raw_parts((*cds).lpData as *const u16, (*cds).cbData as usize / 2);
-                let p = from_wide(s);
-                if !p.is_empty() {
-                    a.lspick.open(vec![p]);
-                }
-            }
-            LRESULT(1)
-        }
         clock::WM_FRAME => {
             clock::frame_handled();
             let b = clock::active();
@@ -330,14 +449,7 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         WM_TIMER => {
-            beat();
             match wp.0 {
-                T_REFRESH => {
-                    let _ = KillTimer(Some(h), T_REFRESH);
-                    MSG_HWND_TIMER.store(false, std::sync::atomic::Ordering::SeqCst);
-                    DIRTY.store(false, std::sync::atomic::Ordering::SeqCst);
-                    refresh_windows();
-                }
                 T_CLAMP => {
                     if !a.test && !a.fullscreen {
                         clamp::tick();
@@ -387,16 +499,7 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     a.lp.index.ensure(h.0 as isize);
                     log(&format!("background services started {} ms after main()", T0.get().map(|t| t.elapsed().as_millis()).unwrap_or(0)));
                 }
-                T_RESUME => {
-                    let _ = KillTimer(Some(h), T_RESUME);
-                    resume_recover();
-                }
-                T_TRIGGER => test_trigger(),
                 T_PREVIEW => a.preview.on_show_timer(),
-                T_FANHOVER => {
-                    let _ = KillTimer(Some(h), T_FANHOVER);
-                    a.dock.fan_hover_fire();
-                }
                 T_PREVIEW_HIDE => a.preview.on_hide_timer(),
                 T_STATUS => {
                     a.stat.poll_light();
@@ -453,19 +556,19 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_ENDSESSION => LRESULT(1),
         WM_QUERYENDSESSION => LRESULT(1),
         WM_CLOSE => LRESULT(0), // MacDock never quits because an app closed; only the menu's Quit does
-        WM_APP_QUIT => {
-            do_quit();
-            LRESULT(0)
-        }
         _ => DefWindowProcW(h, m, wp, lp),
     }
 }
 pub const WM_APP_QUIT: u32 = WM_APP + 20;
+pub const WM_DEFERRED_UI: u32 = WM_APP + 21;
 static MSG_HWND_TIMER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn quit() {
-    unsafe {
-        let _ = PostMessageW(Some(app().msg), WM_APP_QUIT, WPARAM(0), LPARAM(0));
+    let m = MSG_HWND.load(std::sync::atomic::Ordering::SeqCst);
+    if m != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(m as *mut _)), WM_APP_QUIT, WPARAM(0), LPARAM(0));
+        }
     }
 }
 /// AppBar reservations for the menu bar (top) and dock (bottom) + the clamp backstop's geometry.
@@ -633,7 +736,7 @@ fn main() {
             trash_full: false,
             fullscreen: false,
         });
-        APP = Box::into_raw(a);
+        APP_PTR.with(|p| p.set(Box::into_raw(a)));
         let a = app();
         a.icons.px = 256;
         gfx::SMALL_PX.store(((a.cfg.s.size as f32 * a.cfg.s.magnify * scale).ceil() as i32 + 6).clamp(48, 220), std::sync::atomic::Ordering::Relaxed);

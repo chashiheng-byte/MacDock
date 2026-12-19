@@ -1,11 +1,30 @@
 @echo off
+setlocal
 rem Removes MacDock: stops it, restores the taskbar, removes the sign-in entry, the shortcut and the install folder.
 set "DEST=%LOCALAPPDATA%\MacDock"
-rem The 5-minute task of older versions, if still there (it would restart the dock).
+rem Remove scheduled tasks first so they cannot relaunch the dock during uninstall.
 schtasks /Delete /TN MacDockGuard /F >nul 2>&1
-for %%E in ("%DEST%\bin\MacDock.exe" "%DEST%\MacDock.exe") do if exist %%E ( %%E --quit & timeout /t 4 /nobreak >nul & %%E /restore )
-rem Only if it did not quit when asked.
+schtasks /Delete /TN MacDockLogon /F >nul 2>&1
+set "DOCK_EXE="
+if exist "%DEST%\bin\MacDock.exe" (
+    set "DOCK_EXE=%DEST%\bin\MacDock.exe"
+) else if exist "%DEST%\MacDock.exe" (
+    set "DOCK_EXE=%DEST%\MacDock.exe"
+)
+rem 1) Ask the running instance to quit gracefully, wait until it exits, then force-kill any survivor.
+if defined DOCK_EXE start "" /wait "%DOCK_EXE%" --quit
+for /L %%I in (1,1,4) do (
+    tasklist /FI "IMAGENAME eq MacDock.exe" 2>nul | find /I "MacDock.exe" >nul || goto :stopped
+    timeout /t 1 /nobreak >nul 2>&1
+)
 taskkill /f /im MacDock.exe >nul 2>&1
+for /L %%I in (1,1,5) do (
+    tasklist /FI "IMAGENAME eq MacDock.exe" 2>nul | find /I "MacDock.exe" >nul || goto :stopped
+    timeout /t 1 /nobreak >nul 2>&1
+)
+:stopped
+rem 2) Only after all resident MacDock processes have exited, run a short-lived /restore and wait for it to finish.
+if defined DOCK_EXE start "" /wait "%DOCK_EXE%" /restore
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v MacDock /f >nul 2>&1
 del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\MacDock.lnk" >nul 2>&1
 rem Downloaded Siri models are never removed: any left in the install folder move out first.

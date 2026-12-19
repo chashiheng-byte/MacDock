@@ -162,10 +162,11 @@ impl Touchpad {
 
     /// Called from the owning window's WM_INPUT handler.
     pub unsafe fn on_input(&mut self, raw_input: HRAWINPUT) {
-        let header_size = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+        let header_size = std::mem::size_of::<RAWINPUTHEADER>();
+        let header_size_u32 = header_size as u32;
         let mut size = 0u32;
-        let _ = GetRawInputData(raw_input, RID_INPUT, None, &mut size, header_size);
-        if size < header_size || size > 64 * 1024 {
+        let _ = GetRawInputData(raw_input, RID_INPUT, None, &mut size, header_size_u32);
+        if (size as usize) < header_size || size > 64 * 1024 {
             return;
         }
         let mut buffer = vec![0u64; (size as usize + 7) / 8];
@@ -174,23 +175,22 @@ impl Touchpad {
             RID_INPUT,
             Some(buffer.as_mut_ptr().cast()),
             &mut size,
-            header_size,
+            header_size_u32,
         ) == u32::MAX
         {
             return;
         }
-        if size as usize > buffer.len() * 8 {
+        let actual_size = size as usize;
+        if actual_size < header_size || actual_size > buffer.len() * 8 {
             return;
         }
-        let bytes = std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), size as usize);
-        if bytes.len() < header_size as usize {
+        let bytes = std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), actual_size);
+        // SAFETY: 已校验 bytes.len() >= size_of::<RAWINPUTHEADER>()；仅按字节读取头部，绝不解引用 48 字节的 &RAWINPUT。
+        let header = std::ptr::read_unaligned(bytes.as_ptr().cast::<RAWINPUTHEADER>());
+        if header.dwType != RIM_TYPEHID.0 {
             return;
         }
-        let input = &*(bytes.as_ptr().cast::<RAWINPUT>());
-        if input.header.dwType != RIM_TYPEHID.0 {
-            return;
-        }
-        let device = input.header.hDevice;
+        let device = header.hDevice;
         self.load_pad(device);
         let Some(pad) = self.pads.get(&(device.0 as isize)) else {
             return;
@@ -199,21 +199,10 @@ impl Touchpad {
             return;
         }
 
-        let hid = &input.data.hid;
-        let report_len = hid.dwSizeHid as usize;
-        let report_count = hid.dwCount as usize;
-        if report_len == 0
-            || report_count == 0
-            || report_len
-                .checked_mul(report_count)
-                .is_none_or(|n| n > 16 * 1024)
-        {
+        let hid_offset = std::mem::offset_of!(RAWINPUT, data);
+        let Some((report_len, report_bytes)) = parse_raw_hid_reports(bytes, hid_offset) else {
             return;
-        }
-        let report_bytes = std::slice::from_raw_parts(
-            hid.bRawData.as_ptr().cast::<u8>(),
-            report_len * report_count,
-        );
+        };
         let mut owned_report = vec![0u8; report_len];
         let key = device.0 as isize;
         for report in report_bytes.chunks_exact(report_len) {
@@ -351,14 +340,81 @@ impl Touchpad {
         let (dx, dy) = (center.0 - self.start.0, center.1 - self.start.1);
         if dy.abs() >= SWIPE_DISTANCE && dy.abs() > VERTICAL_BIAS * dx.abs() {
             self.fired = true;
-            let a = app();
-            if !a.cfg.s.gestures {
-                return;
-            }
             // Y grows down the pad. Match the C# dock's one wired action: down dismisses Mission Control.
-            if dy > 0.0 && a.mc.visible {
-                a.mc.close();
+            if dy > 0.0 {
+                crate::post_ui(|| {
+                    let a = app();
+                    if a.cfg.s.gestures && a.mc.visible {
+                        a.mc.close();
+                    }
+                });
             }
         }
+    }
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(RAWHID, dwSizeHid) == 0);
+    assert!(std::mem::offset_of!(RAWHID, dwCount) == std::mem::size_of::<u32>());
+    assert!(std::mem::offset_of!(RAWHID, bRawData) == 2 * std::mem::size_of::<u32>());
+};
+
+/// 安全解析 RAWINPUT(RIM_TYPEHID) 缓冲区中的 HID 报告切片，防止长度不足或乘法溢出导致越界读。
+fn parse_raw_hid_reports(bytes: &[u8], hid_offset: usize) -> Option<(usize, &[u8])> {
+    let count_offset = hid_offset.checked_add(std::mem::size_of::<u32>())?;
+    let raw_data_offset = count_offset.checked_add(std::mem::size_of::<u32>())?;
+    let size_bytes: [u8; 4] = bytes.get(hid_offset..count_offset)?.try_into().ok()?;
+    let count_bytes: [u8; 4] = bytes.get(count_offset..raw_data_offset)?.try_into().ok()?;
+    let report_len = u32::from_ne_bytes(size_bytes) as usize;
+    let report_count = u32::from_ne_bytes(count_bytes) as usize;
+    if report_len == 0 || report_count == 0 {
+        return None;
+    }
+    let total_len = report_len.checked_mul(report_count)?;
+    if total_len > 16 * 1024 {
+        return None;
+    }
+    let raw_data_end = raw_data_offset.checked_add(total_len)?;
+    let report_bytes = bytes.get(raw_data_offset..raw_data_end)?;
+    Some((report_len, report_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_raw_hid_buf(header_size: usize, dw_size_hid: u32, dw_count: u32, payload: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; header_size];
+        buf.extend_from_slice(&dw_size_hid.to_ne_bytes());
+        buf.extend_from_slice(&dw_count.to_ne_bytes());
+        buf.extend_from_slice(payload);
+        buf
+    }
+
+    #[test]
+    fn raw_hid_parses_valid_reports() {
+        let header_size = std::mem::offset_of!(RAWINPUT, data);
+        let buf = make_raw_hid_buf(header_size, 4, 2, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let (len, reports) = parse_raw_hid_reports(&buf, header_size).expect("valid HID buffer");
+        assert_eq!(len, 4);
+        assert_eq!(reports, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn raw_hid_rejects_truncated_header_or_payload() {
+        let header_size = std::mem::offset_of!(RAWINPUT, data);
+        assert!(parse_raw_hid_reports(&vec![0u8; header_size], header_size).is_none());
+        assert!(parse_raw_hid_reports(&vec![0u8; header_size + 7], header_size).is_none());
+        let short_payload = make_raw_hid_buf(header_size, 8, 2, &[0u8; 15]);
+        assert!(parse_raw_hid_reports(&short_payload, header_size).is_none());
+    }
+
+    #[test]
+    fn raw_hid_rejects_zero_overflow_and_oversized() {
+        let header_size = std::mem::offset_of!(RAWINPUT, data);
+        assert!(parse_raw_hid_reports(&make_raw_hid_buf(header_size, 0, 1, &[]), header_size).is_none());
+        assert!(parse_raw_hid_reports(&make_raw_hid_buf(header_size, 1, 0, &[]), header_size).is_none());
+        assert!(parse_raw_hid_reports(&make_raw_hid_buf(header_size, u32::MAX, u32::MAX, &[0u8; 32]), header_size).is_none());
+        assert!(parse_raw_hid_reports(&make_raw_hid_buf(header_size, 16 * 1024 + 1, 1, &vec![0u8; 16 * 1024 + 1]), header_size).is_none());
     }
 }

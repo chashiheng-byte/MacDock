@@ -21,17 +21,27 @@ namespace MacDock
         // Replaces a file in one step, so a crash or power cut leaves either the old or the new content.
         public static void WriteLines(string path, System.Collections.Generic.IEnumerable<string> lines, Encoding encoding = null)
         {
+            if (IsProtected(path))
+                throw new IOException("Settings file is damaged and protected from overwriting: " + Path.GetFileName(path));
             string tmp = path + ".tmp";
             lock (gate)
             {
                 File.WriteAllLines(tmp, lines, encoding ?? new UTF8Encoding(false));
-                for (int attempt = 1; ; attempt++)
-                    try
-                    {
-                        if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
-                        return;
-                    }
-                    catch (IOException) { if (attempt >= 40) throw; System.Threading.Thread.Sleep(50); } // a reader holds it for a moment
+                try
+                {
+                    for (int attempt = 1; ; attempt++)
+                        try
+                        {
+                            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                            return;
+                        }
+                        catch (IOException) { if (attempt >= 8) throw; System.Threading.Thread.Sleep(30); } // a reader holds it for a moment
+                }
+                catch
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    throw;
+                }
             }
         }
 
@@ -41,6 +51,8 @@ namespace MacDock
         // save in progress is never taken for "no settings".
         public static string[] ReadSettled(string path)
         {
+            bool lockedByProtect = IsProtected(path);
+            int maxAttempts = lockedByProtect ? 1 : 8;
             lock (gate)
                 for (int attempt = 1; ; attempt++)
                 {
@@ -52,9 +64,9 @@ namespace MacDock
                             if (lines.Any(l => l.Trim().Length > 0)) return lines;
                         }
                     }
-                    catch (IOException) { if (attempt >= 40) throw; }
-                    if (attempt >= 40) return null;
-                    System.Threading.Thread.Sleep(50);
+                    catch (IOException) { if (attempt >= maxAttempts) throw; }
+                    if (attempt >= maxAttempts) return null;
+                    System.Threading.Thread.Sleep(30);
                 }
         }
 
@@ -108,6 +120,16 @@ namespace MacDock
 
         // held open while the dock runs, so nothing can write over, replace or delete a damaged file
         static readonly System.Collections.Generic.List<FileStream> held = new System.Collections.Generic.List<FileStream>();
+        static readonly System.Collections.Generic.HashSet<string> protectedFiles =
+            new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool IsProtected(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string full;
+            try { full = Path.GetFullPath(path); } catch { full = path; }
+            lock (gate) return protectedFiles.Contains(full);
+        }
 
         static void Protect()
         {
@@ -116,6 +138,7 @@ namespace MacDock
                 {
                     if (Readable(f)) continue;
                     held.Add(new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.Read));
+                    lock (gate) protectedFiles.Add(Path.GetFullPath(f));
                     Program.Log("Settings file is damaged and is left as it is (nothing writes to it while MacDock runs): " + f);
                     Notice(f);
                 }

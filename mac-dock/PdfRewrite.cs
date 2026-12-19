@@ -40,7 +40,7 @@ namespace MacDock
 
         public static byte[] Unpack(byte[] data)
         {
-            if (data.Length < 2) return new byte[0];
+            if (data == null || data.Length < 2) return new byte[0];
             using (var src = new MemoryStream(data, 2, data.Length - 2))
             using (var d = new DeflateStream(src, CompressionMode.Decompress))
             using (var o = new MemoryStream())
@@ -137,21 +137,23 @@ namespace MacDock
 
         int StreamLength(PDict d, int start)
         {
+            if (start < 0 || start > s.Length) throw new IOException("Damaged PDF (bad stream start)");
             object l; d.TryGetValue("Length", out l);
             int n = -1;
             var raw = l as PRaw;
-            if (raw != null) int.TryParse(raw.V, out n);
+            if (raw != null) int.TryParse(raw.V, NumberStyles.Integer, CultureInfo.InvariantCulture, out n);
             var rf = l as PRef;
             if (rf != null)
             {
                 var m = Regex.Matches(s, @"(?<![0-9])" + rf.N + @"[\t\n\f\r ]+\d+[\t\n\f\r ]+obj[\t\n\f\r ]*(\d+)");
-                if (m.Count > 0) int.TryParse(m[m.Count - 1].Groups[1].Value, out n);
+                if (m.Count > 0) int.TryParse(m[m.Count - 1].Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out n);
             }
-            if (n >= 0 && start + n <= s.Length)
+            if (n >= 0 && n <= s.Length - start)
             {
                 int q = start + n;
-                while (q < s.Length && q < start + n + 4 && s[q] <= ' ') q++;
-                if (string.CompareOrdinal(s, q, "endstream", 0, 9) == 0) return n;
+                int lim = s.Length - q < 4 ? s.Length : q + 4;
+                while (q < lim && s[q] <= ' ') q++;
+                if (q <= s.Length - 9 && string.CompareOrdinal(s, q, "endstream", 0, 9) == 0) return n;
             }
             int end = s.IndexOf("endstream", start, StringComparison.Ordinal);
             if (end < 0) throw new IOException("Damaged PDF (a stream has no end)");
@@ -162,15 +164,40 @@ namespace MacDock
 
         void Expand(PDict d)
         {
+            if (d == null || d.Stream == null) throw new IOException("Damaged PDF (object stream has no stream)");
             byte[] data = Decode(d);
             if (data == null) throw new IOException("This PDF uses a compression that can't be rewritten");
-            int n = Int(d, "N"), first = Int(d, "First");
+            int n, first;
+            if (!TryGetStrictInt(d, "N", out n) || !TryGetStrictInt(d, "First", out first)
+                || n < 0 || first < 0 || first > data.Length || n > data.Length)
+                throw new IOException("Damaged PDF (invalid object stream header)");
             string outer = s; int op = p;
-            s = L1.GetString(data); p = 0;
-            var index = new List<int[]>();
-            for (int i = 0; i < n; i++) index.Add(new[] { int.Parse(((PRaw)Parse(-1)).V), int.Parse(((PRaw)Parse(-1)).V) });
-            foreach (int[] e in index) { p = first + e[1]; objs[e[0]] = Parse(0); }
-            s = outer; p = op;
+            try
+            {
+                s = L1.GetString(data); p = 0;
+                var index = new List<int[]>();
+                for (int i = 0; i < n; i++)
+                {
+                    var numRaw = Parse(-1) as PRaw;
+                    var offRaw = Parse(-1) as PRaw;
+                    int objNum, off;
+                    if (numRaw == null || offRaw == null
+                        || !int.TryParse(numRaw.V, NumberStyles.Integer, CultureInfo.InvariantCulture, out objNum)
+                        || !int.TryParse(offRaw.V, NumberStyles.Integer, CultureInfo.InvariantCulture, out off)
+                        || objNum < 0 || off < 0 || off > s.Length - first)
+                        throw new IOException("Damaged PDF (invalid object stream index)");
+                    index.Add(new[] { objNum, off });
+                }
+                foreach (int[] e in index)
+                {
+                    p = first + e[1];
+                    objs[e[0]] = Parse(0);
+                }
+            }
+            finally
+            {
+                s = outer; p = op;
+            }
         }
 
         void Skip()
@@ -285,31 +312,62 @@ namespace MacDock
             return o as PDict;
         }
 
+        bool TryGetStrictInt(PDict d, string key, out int value)
+        {
+            value = 0;
+            if (d == null || !d.ContainsKey(key)) return false;
+            var r = Get(d, key) as PRaw;
+            return r != null && int.TryParse(r.V, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        bool TryGetParamInt(PDict d, string key, int defaultValue, out int value)
+        {
+            if (d == null || !d.ContainsKey(key)) { value = defaultValue; return true; }
+            return TryGetStrictInt(d, key, out value);
+        }
+
         // The stream's bytes when it is plain or a single Flate filter (with or without a PNG predictor); otherwise null.
         byte[] Decode(PDict d)
         {
+            if (d == null || d.Stream == null) return null;
             List<string> f = Filters(d);
             if (f.Count == 0) return d.Stream;
             if (f.Count != 1 || (f[0] != "FlateDecode" && f[0] != "Fl")) return null;
             byte[] data;
             try { data = Zlib.Unpack(d.Stream); } catch (InvalidDataException) { return null; }
             PDict parms = Parms(d);
-            int predictor = parms == null ? 1 : Math.Max(1, Int(parms, "Predictor"));
+            int predictor;
+            if (!TryGetParamInt(parms, "Predictor", 1, out predictor)) return null;
             if (predictor == 1) return data;
-            if (predictor < 10) return null;
-            int colors = Math.Max(1, Int(parms, "Colors")), bits = Int(parms, "BitsPerComponent"), columns = Math.Max(1, Int(parms, "Columns"));
-            if (bits == 0) bits = 8;
-            int bpp = Math.Max(1, colors * bits / 8), row = (colors * bits * columns + 7) / 8, rows = data.Length / (row + 1);
-            var o = new byte[rows * row];
+            if (predictor < 10 || predictor > 15) return null;
+            int colors, bits, columns;
+            if (!TryGetParamInt(parms, "Colors", 1, out colors)
+                || !TryGetParamInt(parms, "BitsPerComponent", 8, out bits)
+                || !TryGetParamInt(parms, "Columns", 1, out columns))
+                return null;
+            if (colors < 1 || colors > 256 || columns < 1) return null;
+            if (bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16) return null;
+            long bitsPerPixel = (long)colors * bits;
+            int bpp = (int)((bitsPerPixel + 7) / 8);
+            if (bpp < 1) return null;
+            if ((long)columns > (long.MaxValue - 7) / bitsPerPixel) return null;
+            long rowLong = (bitsPerPixel * (long)columns + 7) / 8;
+            if (rowLong < 1 || rowLong >= int.MaxValue) return null;
+            long stride = rowLong + 1;
+            long rowsLong = data.Length / stride;
+            long outLen = rowsLong * rowLong;
+            if (outLen < 0 || outLen > int.MaxValue) return null;
+            int row = (int)rowLong, rows = (int)rowsLong, strideInt = (int)stride;
+            var o = new byte[outLen];
             for (int y = 0; y < rows; y++)
             {
-                int type = data[y * (row + 1)];
+                int type = data[y * strideInt];
                 for (int x = 0; x < row; x++)
                 {
                     int a = x >= bpp ? o[y * row + x - bpp] : 0, b = y > 0 ? o[(y - 1) * row + x] : 0, c = x >= bpp && y > 0 ? o[(y - 1) * row + x - bpp] : 0, add = 0;
                     if (type == 1) add = a; else if (type == 2) add = b; else if (type == 3) add = (a + b) / 2;
                     else if (type == 4) { int q = a + b - c, pa = Math.Abs(q - a), pb = Math.Abs(q - b), pc = Math.Abs(q - c); add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-                    o[y * row + x] = (byte)(data[y * (row + 1) + 1 + x] + add);
+                    o[y * row + x] = (byte)(data[y * strideInt + 1 + x] + add);
                 }
             }
             return o;

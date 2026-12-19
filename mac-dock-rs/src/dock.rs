@@ -1371,7 +1371,7 @@ impl Dock {
         }
     }
 
-    fn on_up(&mut self, x: f32, y: f32, shift_or_mid: bool) {
+    fn on_up(&mut self, x: f32, y: f32, shift_or_mid: bool) -> UpAction {
         let _ = shift_or_mid;
         let press = self.press.take();
         unsafe {
@@ -1380,31 +1380,25 @@ impl Dock {
             }
         }
         if let Some(dr) = self.drag.take() {
-            if dr.out {
-                // unpin
-                if let Some(it) = self.items.iter().find(|i| i.key == dr.idx_key) {
-                    let t = it.target.clone();
-                    let a = app();
-                    a.cfg.remove_pin(&t);
-                    a.cfg.reload();
-                    refresh_windows();
-                }
+            let act = if dr.out {
+                self.items
+                    .iter()
+                    .find(|i| i.key == dr.idx_key)
+                    .map(|it| UpAction::Unpin(it.target.clone()))
+                    .unwrap_or(UpAction::None)
             } else {
-                // persist order (pinned only)
-                let a = app();
-                let order: Vec<Entry> = self.items.iter().filter(|i| i.pinned && i.kind != Kind::Trash).map(|i| Entry { section: i.section, label: a.cfg.entries.iter().find(|e| e.target.to_lowercase() == i.key).and_then(|e| e.label.clone()), target: a.cfg.entries.iter().find(|e| e.target.to_lowercase() == i.key).map(|e| e.target.clone()).unwrap_or(i.target.clone()), sep_before: i.sep_before }).collect();
-                a.cfg.save_order(&order);
-                a.cfg.reload();
-            }
+                UpAction::SaveOrder
+            };
             self.dirty();
-            return;
+            return act;
         }
         if let Some((idx, _, _)) = press {
             let h = self.hit(x, y);
             if h == idx && h >= 0 {
-                activate(h as usize);
+                return UpAction::Activate(h as usize);
             }
         }
+        UpAction::None
     }
 
     fn on_leave(&mut self) {
@@ -1417,35 +1411,39 @@ impl Dock {
         self.dirty();
     }
 
-    fn context(&mut self, sx: i32, sy: i32) {
+    fn snapshot_context(
+        &self,
+        msg_hwnd: HWND,
+        cfg: &Config,
+        all_wins: &[Win],
+        fg: isize,
+        trash_full: bool,
+        sx: i32,
+        sy: i32,
+    ) -> ContextSnapshot {
         let (lx, ly) = (sx as f32 - self.win_x() as f32, sy as f32 - self.win_y() as f32);
         let i = self.hit(lx, ly);
-        let a = app();
         if i < 0 {
-            let id = win::popup_menu(a.msg, sx, sy, &[(1, "Dock Settings...".into(), true, false), (2, if a.cfg.s.auto_hide { "Turn Hiding Off".into() } else { "Turn Hiding On".into() }, true, false), (3, "Add Application...".into(), true, false)]);
-            match id {
-                1 => a.set.show(1),
-                2 => {
-                    a.cfg.s.auto_hide = !a.cfg.s.auto_hide;
-                    crate::reserve();
-                    a.cfg.set_option("auto-hide-dock", if a.cfg.s.auto_hide { "on" } else { "off" });
-                    self.dirty();
-                }
-                3 => pick_and_pin(),
-                _ => {}
-            }
-            return;
+            return ContextSnapshot::Empty {
+                msg_hwnd,
+                auto_hide: cfg.s.auto_hide,
+            };
         }
-        let it = &self.items[i as usize];
+        let Some(it) = self.items.get(i as usize) else {
+            return ContextSnapshot::Empty {
+                msg_hwnd,
+                auto_hide: cfg.s.auto_hide,
+            };
+        };
         let (kind, target, key, pinned, label) = (it.kind, it.target.clone(), it.key.clone(), it.pinned, it.label.clone());
         let wins = it.wins.clone();
         let mut m: Vec<(u32, String, bool, bool)> = vec![];
         let mut win_ids: Vec<isize> = vec![];
         if !wins.is_empty() {
             for (n, h) in wins.iter().enumerate().take(12) {
-                let t = a.wins.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default();
+                let t = all_wins.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default();
                 let t = if t.chars().count() > 46 { format!("{}...", t.chars().take(45).collect::<String>()) } else { t };
-                m.push((200 + n as u32, t, true, *h == a.fg));
+                m.push((200 + n as u32, t, true, *h == fg));
                 win_ids.push(*h);
             }
             m.push((0, String::new(), true, false));
@@ -1453,7 +1451,7 @@ impl Dock {
         match kind {
             Kind::Trash => {
                 m.push((1, "Open".into(), true, false));
-                m.push((2, "Empty Trash".into(), a.trash_full, false));
+                m.push((2, "Empty Trash".into(), trash_full, false));
             }
             Kind::Minimized => {
                 m.push((1, "Restore".into(), true, false));
@@ -1475,7 +1473,7 @@ impl Dock {
                 m.push((5, "Show in Explorer".into(), true, false));
                 m.push((6, "Rename...".into(), pinned, false));
                 if kind == Kind::Folder {
-                    let cur = a.cfg.folder_colors.get(&target.to_lowercase()).cloned();
+                    let cur = cfg.folder_colors.get(&target.to_lowercase()).cloned();
                     m.push((0, String::new(), true, false));
                     m.push((39, "Folder Color".into(), false, false));
                     m.push((40, "    Default".into(), true, cur.is_none()));
@@ -1484,7 +1482,7 @@ impl Dock {
                     }
                 }
                 if matches!(kind, Kind::App | Kind::Running) {
-                    let mode = a.cfg.choice_for(&target, &label).map(|c| c.0.clone());
+                    let mode = cfg.choice_for(&target, &label).map(|c| c.0.clone());
                     m.push((0, String::new(), true, false));
                     m.push((19, "Icon".into(), false, false));
                     m.push((20, "    Default".into(), true, mode.is_none()));
@@ -1506,145 +1504,274 @@ impl Dock {
         }
         m.push((0, String::new(), true, false));
         m.push((11, "Dock Settings...".into(), true, false));
-        let id = win::popup_menu(a.msg, sx, sy, &m);
-        let a = app();
-        match id {
-            0 => {}
-            200..=230 => {
-                if let Some(h) = win_ids.get(id as usize - 200) {
-                    activate_hwnd(*h);
-                }
-            }
-            1 => {
-                if kind == Kind::Trash {
-                    shell_open("shell:RecycleBinFolder");
-                } else {
-                    launch_item(i as usize, true);
-                }
-            }
-            2 => unsafe {
-                let _ = SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), 0);
-            },
-            3 => {
-                let exe = self.items.iter().find(|x| x.key == key).map(|x| x.exe.clone()).unwrap_or_default();
-                a.cfg.add_pin(&exe, 0);
-                a.cfg.reload();
-                refresh_windows();
-            }
-            4 => {
-                a.cfg.remove_pin(&target);
-                a.cfg.reload();
-                refresh_windows();
-            }
-            5 => {
-                let p = if self.items.iter().find(|x| x.key == key).map(|x| !x.exe.is_empty()).unwrap_or(false) { self.items.iter().find(|x| x.key == key).unwrap().exe.clone() } else { target.clone() };
-                run_cmd("explorer.exe", &format!("/select,\"{}\"", p));
-            }
-            6 => {
-                if let Some(n) = crate::settings::prompt_text("Rename", "Name in the dock", &label) {
-                    a.cfg.rename(&target, &n);
-                    refresh_windows();
-                }
-            }
-            7 => {
-                for h in &wins {
-                    minimize(*h);
-                }
-            }
-            8 => {
-                for h in &wins {
-                    close_window(*h);
-                }
-            }
-            9 => {
-                for h in &wins {
-                    close_window(*h);
-                }
-            }
-            10 => {
-                // kills only the target app's pids, never MacDock itself
-                let pids: Vec<u32> = a.wins.iter().filter(|w| wins.contains(&w.hwnd)).map(|w| w.pid).collect();
-                for p in pids {
-                    kill_pid(p);
-                }
-            }
-            11 => a.set.show(1),
-            40 => {
-                a.cfg.set_folder_color(&target, None);
-                icons_changed();
-            }
-            41..=48 => {
-                a.cfg.set_folder_color(&target, Some(crate::icons::FOLDER_COLORS[id as usize - 41].0));
-                icons_changed();
-            }
-            20 | 24 => {
-                a.cfg.put_choice(&target, &label, None);
-                icons_changed();
-            }
-            21 => {
-                a.cfg.put_choice(&target, &label, Some(("pack", "")));
-                icons_changed();
-            }
-            22 => {
-                a.cfg.put_choice(&target, &label, Some(("orig", "")));
-                icons_changed();
-            }
-            23 => {
-                if let Some(p) = crate::settings::pick_file(ICON_FILTER) {
-                    a.cfg.put_choice(&target, &label, Some(("custom", &p)));
-                    icons_changed();
-                }
-            }
-            _ => {}
+        ContextSnapshot::Item {
+            msg_hwnd,
+            key,
+            kind,
+            target,
+            label,
+            wins,
+            win_ids,
+            menu: m,
         }
     }
 
-    fn on_drop(&mut self, hdrop: HDROP) {
-        unsafe {
-            let mut pt = POINT::default();
-            let _ = DragQueryPoint(hdrop, &mut pt);
-            let n = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
-            let mut files: Vec<String> = vec![];
-            for i in 0..n {
-                let mut buf = [0u16; 1024];
-                let l = DragQueryFileW(hdrop, i, Some(&mut buf));
-                files.push(String::from_utf16_lossy(&buf[..l as usize]));
+    fn resolve_drop(&self, x: f32, y: f32) -> DropTarget {
+        let i = self.hit(x, y);
+        if i < 0 {
+            return DropTarget::PinToDock;
+        }
+        let Some(it) = self.items.get(i as usize) else {
+            return DropTarget::PinToDock;
+        };
+        match it.kind {
+            Kind::Trash => DropTarget::Trash,
+            Kind::App | Kind::Running => {
+                let exe = if it.kind == Kind::Running { it.exe.clone() } else { it.target.clone() };
+                DropTarget::OpenWith(exe)
             }
-            DragFinish(hdrop);
-            let i = self.hit(pt.x as f32, pt.y as f32);
-            let a = app();
-            if i >= 0 {
-                let it = &self.items[i as usize];
-                match it.kind {
-                    Kind::Trash => {
-                        for f in &files {
-                            recycle(f);
-                        }
-                        refresh_windows();
-                    }
-                    Kind::App | Kind::Running => {
-                        let exe = if it.kind == Kind::Running { it.exe.clone() } else { it.target.clone() };
-                        let args = files.iter().map(|f| format!("\"{}\"", f)).collect::<Vec<_>>().join(" ");
-                        shell_verb("open", &exe, Some(&args));
-                    }
-                    Kind::Folder => {
-                        for f in &files {
-                            let dst = std::path::Path::new(&expand_env(&it.target)).join(std::path::Path::new(f).file_name().unwrap_or_default());
-                            let _ = std::fs::copy(f, dst);
-                        }
-                    }
-                    _ => {}
+            Kind::Folder => DropTarget::CopyToFolder(expand_env(&it.target)),
+            _ => DropTarget::None,
+        }
+    }
+}
+
+enum UpAction {
+    None,
+    Unpin(String),
+    SaveOrder,
+    Activate(usize),
+}
+
+enum DropTarget {
+    None,
+    Trash,
+    OpenWith(String),
+    CopyToFolder(String),
+    PinToDock,
+}
+
+enum ContextSnapshot {
+    Empty {
+        msg_hwnd: HWND,
+        auto_hide: bool,
+    },
+    Item {
+        msg_hwnd: HWND,
+        key: String,
+        kind: Kind,
+        target: String,
+        label: String,
+        wins: Vec<isize>,
+        win_ids: Vec<isize>,
+        menu: Vec<(u32, String, bool, bool)>,
+    },
+}
+
+/// 在无 App 借用状态下执行右键菜单及后续模态操作，避免跨 TrackPopupMenu/对话框重入 UB，并用稳定 key 重新定位条目。
+fn run_context_menu(sx: i32, sy: i32) {
+    let Some(snap) = crate::try_with_app(|a| {
+        a.dock.snapshot_context(a.msg, &a.cfg, &a.wins, a.fg, a.trash_full, sx, sy)
+    }) else {
+        return;
+    };
+
+    match snap {
+        ContextSnapshot::Empty { msg_hwnd, auto_hide } => {
+            let menu = [
+                (1, "Dock Settings...".into(), true, false),
+                (2, if auto_hide { "Turn Hiding Off".into() } else { "Turn Hiding On".into() }, true, false),
+                (3, "Add Application...".into(), true, false),
+            ];
+            let id = win::popup_menu(msg_hwnd, sx, sy, &menu);
+            match id {
+                1 => app().set.show(1),
+                2 => {
+                    crate::with_app(|a| {
+                        a.cfg.s.auto_hide = !a.cfg.s.auto_hide;
+                        a.cfg.set_option("auto-hide-dock", if a.cfg.s.auto_hide { "on" } else { "off" });
+                        a.dock.dirty();
+                    });
+                    crate::reserve();
                 }
-            } else {
-                for f in files {
-                    let l = f.to_lowercase();
-                    let sec = if std::path::Path::new(&f).is_dir() || !(l.ends_with(".exe") || l.ends_with(".lnk")) { 2 } else { 0 };
-                    a.cfg.add_pin(&f, sec);
-                }
-                a.cfg.reload();
-                refresh_windows();
+                3 => pick_and_pin(),
+                _ => {}
             }
         }
+        ContextSnapshot::Item {
+            msg_hwnd,
+            key,
+            kind,
+            target,
+            label,
+            wins,
+            win_ids,
+            menu,
+        } => {
+            let id = win::popup_menu(msg_hwnd, sx, sy, &menu);
+            match id {
+                0 => {}
+                200..=230 => {
+                    if let Some(h) = win_ids.get(id as usize - 200) {
+                        activate_hwnd(*h);
+                    }
+                }
+                1 => {
+                    if kind == Kind::Trash {
+                        shell_open("shell:RecycleBinFolder");
+                    } else {
+                        launch_item_by_key(&key, kind, true);
+                    }
+                }
+                2 => unsafe {
+                    let _ = SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), 0);
+                },
+                3 => {
+                    let pinned = crate::with_app(|a| {
+                        let exe = a.dock.items.iter().find(|x| x.key == key).map(|x| x.exe.clone()).unwrap_or_default();
+                        if exe.is_empty() {
+                            return false;
+                        }
+                        a.cfg.add_pin(&exe, 0);
+                        a.cfg.reload();
+                        true
+                    });
+                    if pinned {
+                        refresh_windows();
+                    }
+                }
+                4 => {
+                    crate::with_app(|a| {
+                        a.cfg.remove_pin(&target);
+                        a.cfg.reload();
+                    });
+                    refresh_windows();
+                }
+                5 => {
+                    let p = crate::with_app(|a| {
+                        a.dock
+                            .items
+                            .iter()
+                            .find(|x| x.key == key && !x.exe.is_empty())
+                            .map(|x| x.exe.clone())
+                            .unwrap_or_else(|| target.clone())
+                    });
+                    if !p.is_empty() {
+                        run_cmd("explorer.exe", &format!("/select,\"{}\"", p));
+                    }
+                }
+                6 => {
+                    if let Some(n) = crate::settings::prompt_text("Rename", "Name in the dock", &label) {
+                        crate::with_app(|a| {
+                            a.cfg.rename(&target, &n);
+                        });
+                        refresh_windows();
+                    }
+                }
+                7 => {
+                    for h in &wins {
+                        minimize(*h);
+                    }
+                }
+                8 | 9 => {
+                    for h in &wins {
+                        close_window(*h);
+                    }
+                }
+                10 => {
+                    // kills only the target app's pids, never MacDock itself
+                    let pids: Vec<u32> = crate::with_app(|a| {
+                        let mut out = Vec::new();
+                        for w in &a.wins {
+                            if wins.contains(&w.hwnd) && !out.contains(&w.pid) {
+                                out.push(w.pid);
+                            }
+                        }
+                        out
+                    });
+                    for p in pids {
+                        kill_pid(p);
+                    }
+                }
+                11 => app().set.show(1),
+                40 => {
+                    crate::with_app(|a| a.cfg.set_folder_color(&target, None));
+                    icons_changed();
+                }
+                41..=48 => {
+                    if let Some((color, _)) = crate::icons::FOLDER_COLORS.get(id as usize - 41) {
+                        crate::with_app(|a| a.cfg.set_folder_color(&target, Some(*color)));
+                        icons_changed();
+                    }
+                }
+                20 | 24 => {
+                    crate::with_app(|a| a.cfg.put_choice(&target, &label, None));
+                    icons_changed();
+                }
+                21 => {
+                    crate::with_app(|a| a.cfg.put_choice(&target, &label, Some(("pack", ""))));
+                    icons_changed();
+                }
+                22 => {
+                    crate::with_app(|a| a.cfg.put_choice(&target, &label, Some(("orig", ""))));
+                    icons_changed();
+                }
+                23 => {
+                    if let Some(p) = crate::settings::pick_file(ICON_FILTER) {
+                        crate::with_app(|a| a.cfg.put_choice(&target, &label, Some(("custom", &p))));
+                        icons_changed();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn handle_drop(hdrop: HDROP) {
+    let (pt, files) = unsafe {
+        let mut pt = POINT::default();
+        let _ = DragQueryPoint(hdrop, &mut pt);
+        let n = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
+        let mut files: Vec<String> = vec![];
+        for i in 0..n {
+            let mut buf = [0u16; 1024];
+            let l = DragQueryFileW(hdrop, i, Some(&mut buf));
+            files.push(String::from_utf16_lossy(&buf[..l as usize]));
+        }
+        DragFinish(hdrop);
+        (pt, files)
+    };
+    let target = crate::with_app(|a| a.dock.resolve_drop(pt.x as f32, pt.y as f32));
+    match target {
+        DropTarget::Trash => {
+            for f in &files {
+                recycle(f);
+            }
+            refresh_windows();
+        }
+        DropTarget::OpenWith(exe) => {
+            let args = files.iter().map(|f| format!("\"{}\"", f)).collect::<Vec<_>>().join(" ");
+            shell_verb("open", &exe, Some(&args));
+        }
+        DropTarget::CopyToFolder(dir) => {
+            for f in &files {
+                let dst = std::path::Path::new(&dir).join(std::path::Path::new(f).file_name().unwrap_or_default());
+                let _ = std::fs::copy(f, dst);
+            }
+        }
+        DropTarget::PinToDock => {
+            crate::with_app(|a| {
+                for f in &files {
+                    let l = f.to_lowercase();
+                    let sec = if std::path::Path::new(f).is_dir() || !(l.ends_with(".exe") || l.ends_with(".lnk")) { 2 } else { 0 };
+                    a.cfg.add_pin(f, sec);
+                }
+                a.cfg.reload();
+            });
+            refresh_windows();
+        }
+        DropTarget::None => {}
     }
 }
 
@@ -1678,10 +1805,23 @@ fn resolve_lnk_target(path: &str) -> Option<String> {
 
 fn pick_and_pin() {
     if let Some(p) = crate::settings::pick_file("Applications\0*.exe;*.lnk\0All files\0*.*\0\0") {
-        let a = app();
-        a.cfg.add_pin(&p, 0);
-        a.cfg.reload();
+        crate::with_app(|a| {
+            a.cfg.add_pin(&p, 0);
+            a.cfg.reload();
+        });
         refresh_windows();
+    }
+}
+
+pub fn launch_item_by_key(key: &str, kind: Kind, force_new: bool) {
+    let idx = crate::with_app(|a| {
+        a.dock
+            .items
+            .iter()
+            .position(|x| x.key == key && x.kind == kind && !x.leaving)
+    });
+    if let Some(i) = idx {
+        launch_item(i, force_new);
     }
 }
 
@@ -1793,7 +1933,6 @@ pub fn activate(i: usize) {
 }
 
 pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: isize) -> LRESULT {
-    let a = app();
     if id != ID_DOCK {
         if id == ID_PILL && (m == WM_NCHITTEST) {
             return LRESULT(-1); // HTTRANSPARENT
@@ -1806,25 +1945,27 @@ pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: isize) -> LRESUL
         }
         return DefWindowProcW(h, m, wp, lp);
     }
-    let d = &mut a.dock;
     match m {
         WM_TIMER if wp.0 == T_DOCK => {
-            d.tick();
+            app().dock.tick();
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
             let (x, y) = win::lparam_xy(lp);
-            d.on_move(x as f32, y as f32);
+            app().dock.on_move(x as f32, y as f32);
             LRESULT(0)
         }
         x if x == WM_MOUSELEAVE => {
-            d.on_leave();
+            app().dock.on_leave();
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = win::lparam_xy(lp);
-            let i = d.hit(x as f32, y as f32);
-            d.press = Some((i, x as f32, y as f32));
+            let i = crate::with_app(|a| {
+                let i = a.dock.hit(x as f32, y as f32);
+                a.dock.press = Some((i, x as f32, y as f32));
+                i
+            });
             if i >= 0 {
                 SetCapture(h);
             }
@@ -1832,18 +1973,64 @@ pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: isize) -> LRESUL
         }
         WM_LBUTTONUP => {
             let (x, y) = win::lparam_xy(lp);
-            d.on_up(x as f32, y as f32, false);
+            let act = crate::with_app(|a| a.dock.on_up(x as f32, y as f32, false));
+            match act {
+                UpAction::None => {}
+                UpAction::Unpin(t) => {
+                    crate::with_app(|a| {
+                        a.cfg.remove_pin(&t);
+                        a.cfg.reload();
+                    });
+                    refresh_windows();
+                }
+                UpAction::SaveOrder => {
+                    crate::with_app(|a| {
+                        let order: Vec<Entry> = a
+                            .dock
+                            .items
+                            .iter()
+                            .filter(|i| i.pinned && i.kind != Kind::Trash)
+                            .map(|i| Entry {
+                                section: i.section,
+                                label: a
+                                    .cfg
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.target.to_lowercase() == i.key)
+                                    .and_then(|e| e.label.clone()),
+                                target: a
+                                    .cfg
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.target.to_lowercase() == i.key)
+                                    .map(|e| e.target.clone())
+                                    .unwrap_or_else(|| i.target.clone()),
+                                sep_before: i.sep_before,
+                            })
+                            .collect();
+                        a.cfg.save_order(&order);
+                        a.cfg.reload();
+                    });
+                }
+                UpAction::Activate(idx) => activate(idx),
+            }
             LRESULT(0)
         }
         WM_MBUTTONUP => {
             let (x, y) = win::lparam_xy(lp);
-            let i = d.hit(x as f32, y as f32);
-            if i >= 0 {
-                let it = &d.items[i as usize];
-                if it.kind == Kind::Trash {
+            let target = crate::with_app(|a| {
+                let i = a.dock.hit(x as f32, y as f32);
+                if i >= 0 {
+                    a.dock.items.get(i as usize).map(|it| (it.kind, it.key.clone()))
+                } else {
+                    None
+                }
+            });
+            if let Some((kind, key)) = target {
+                if kind == Kind::Trash {
                     let _ = SHEmptyRecycleBinW(None, windows::core::PCWSTR::null(), SHERB_NOCONFIRMATION | SHERB_NOSOUND);
-                } else if matches!(it.kind, Kind::App | Kind::Running) {
-                    launch_item(i as usize, true);
+                } else if matches!(kind, Kind::App | Kind::Running) {
+                    launch_item_by_key(&key, kind, true);
                 }
             }
             LRESULT(0)
@@ -1852,11 +2039,11 @@ pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, id: isize) -> LRESUL
             let (x, y) = win::lparam_xy(lp);
             let mut p = POINT { x, y };
             let _ = ClientToScreen(h, &mut p);
-            d.context(p.x, p.y);
+            crate::post_ui(move || run_context_menu(p.x, p.y));
             LRESULT(0)
         }
         WM_DROPFILES => {
-            d.on_drop(HDROP(wp.0 as *mut _));
+            handle_drop(HDROP(wp.0 as *mut _));
             LRESULT(0)
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
@@ -1898,16 +2085,24 @@ impl Dock {
 }
 
 impl Dock {
-    /// Hover timer for folder fans: open when the pointer still rests on the same folder.
-    pub fn fan_hover_fire(&mut self) {
+    /// 取出待展开的文件夹悬停目标，由外层释放 App 借用后再触发，避免重入借用。
+    pub fn take_fan_hover_target(&mut self) -> Option<(String, Kind)> {
         if let Some(key) = self.fan_pending.take() {
             if self.hover >= 0 {
                 if let Some(it) = self.items.get(self.hover as usize) {
                     if it.key == key {
-                        launch_item(self.hover as usize, false);
+                        return Some((it.key.clone(), it.kind));
                     }
                 }
             }
+        }
+        None
+    }
+
+    /// Hover timer for folder fans: open when the pointer still rests on the same folder.
+    pub fn fan_hover_fire(&mut self) {
+        if let Some((key, kind)) = self.take_fan_hover_target() {
+            crate::post_ui(move || launch_item_by_key(&key, kind, false));
         }
     }
 }

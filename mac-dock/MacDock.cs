@@ -36,11 +36,26 @@ namespace MacDock
         // Starts the replacement instance directly (no cmd.exe chain). "--wait" lets this one exit first.
         internal static bool Relaunch()
         {
-            TaskbarControl.Handoff = true;
             string exe = Application.ExecutablePath;
-            if (SpawnDetached(exe, "--wait")) return true;
-            try { Process.Start(new ProcessStartInfo(exe, "--wait --detached") { UseShellExecute = false }); return true; }
-            catch (Exception ex) { Program.Log(ex); return false; }
+            if (SpawnDetached(exe, "--wait"))
+            {
+                TaskbarControl.Handoff = true;
+                return true;
+            }
+            try
+            {
+                using (Process p = Process.Start(new ProcessStartInfo(exe, "--wait --detached") { UseShellExecute = false }))
+                {
+                    if (p != null)
+                    {
+                        TaskbarControl.Handoff = true;
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); }
+            TaskbarControl.Handoff = false;
+            return false;
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -340,7 +355,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     bar.Dispose();
                     island.Dispose();
                     spotlight.Dispose();
-                    if (!QuitRequested) Relaunch(); // closed or crashed without a deliberate Quit (sets the taskbar handoff)
+                    if (!QuitRequested && !TaskbarControl.Handoff) Relaunch(); // closed or crashed without a deliberate Quit (sets the taskbar handoff only on success)
                     TaskbarControl.Restore();
                 }
             }
@@ -360,36 +375,60 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool K32GetProcessMemoryInfo(IntPtr process, out MemCounters c, uint cb);
         static uint PageFaults() { MemCounters m; return K32GetProcessMemoryInfo((IntPtr)(-1), out m, (uint)System.Runtime.InteropServices.Marshal.SizeOf(typeof(MemCounters))) ? m.PageFaultCount : 0; }
         static uint faults0;
-        // Managed stack of the stuck UI thread. Suspending is the only way to read it on .NET Framework; the caller resumes
-        // the thread after 1 s in case the walk blocks on something the suspended thread holds.
-#pragma warning disable 618
+        static readonly Stopwatch MonoClock = Stopwatch.StartNew();
+        static int uiOsThreadId;
+        static long lastDiagMs = -10000;
+        // Non-intrusive UI thread diagnostics (avoids deprecated/deadlock-prone Thread.Suspend/Resume).
         internal static void DumpUiStack(System.Threading.Thread uiThread)
         {
-            var done = new System.Threading.ManualResetEventSlim(false);
-            var walker = new System.Threading.Thread(() =>
+            long now = MonoClock.ElapsedMilliseconds;
+            long prev = System.Threading.Interlocked.Read(ref lastDiagMs);
+            if (now - prev < 500) return;
+            if (System.Threading.Interlocked.CompareExchange(ref lastDiagMs, now, prev) != prev) return;
+            try
             {
-                string text = null;
-                try
+                string mk = Mark ?? "";
+                string managedState = uiThread != null ? uiThread.ThreadState.ToString() : "unknown";
+                int managedId = uiThread != null ? uiThread.ManagedThreadId : -1;
+                string osState = "unknown";
+                int osId = System.Threading.Thread.VolatileRead(ref uiOsThreadId);
+                if (osId != 0)
                 {
-                    uiThread.Suspend();
-                    try { text = new StackTrace(uiThread, false).ToString(); }
-                    finally { try { uiThread.Resume(); } catch { } }
+                    try
+                    {
+                        foreach (ProcessThread pt in Process.GetCurrentProcess().Threads)
+                        {
+                            if (pt.Id == osId)
+                            {
+                                string st = pt.ThreadState.ToString();
+                                if (pt.ThreadState == System.Diagnostics.ThreadState.Wait)
+                                {
+                                    try { st = st + "(" + pt.WaitReason + ")"; } catch { }
+                                }
+                                double cpuMs = 0;
+                                try { cpuMs = pt.TotalProcessorTime.TotalMilliseconds; } catch { }
+                                osState = st + " cpu=" + (int)cpuMs + "ms";
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
                 }
-                catch (Exception ex) { text = "unavailable: " + ex.Message; }
-                done.Set();
-                if (text != null) Log("UI STALL stack:" + Environment.NewLine + text);
-            });
-            walker.IsBackground = true; walker.Start();
-            if (!done.Wait(1000)) try { uiThread.Resume(); } catch { }
+                long memMb = GC.GetTotalMemory(false) / (1024 * 1024);
+                Log(string.Format("UI STALL diag: mark={0}; managed=#{1}({2}); os=#{3}({4}); DockScan={5}ms; pf={6}; gc={7}/{8}/{9}; mem={10}MB",
+                    mk, managedId, managedState, osId, osState, DockScan.RunningMs, PageFaults(),
+                    GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), memMb));
+            }
+            catch (Exception ex) { Log("UI STALL diag unavailable: " + ex.Message); }
         }
-#pragma warning restore 618
         internal static void StartStallWatch(Form ui)
         {
             int uiId = (int)GetCurrentThreadId(); Dictionary<int, double> cpu0 = null;
-            var uiThread = System.Threading.Thread.CurrentThread; long lastDump = 0, dumpedStall = -1;
+            System.Threading.Interlocked.Exchange(ref uiOsThreadId, uiId);
+            var uiThread = System.Threading.Thread.CurrentThread; long lastDump = -1, dumpedStall = -1;
             var t = new System.Threading.Thread(() =>
             {
-                long lastPong = Environment.TickCount, lastLoop = Environment.TickCount; bool logged = false; long stallStart = 0;
+                long lastPong = MonoClock.ElapsedMilliseconds, lastLoop = lastPong; bool logged = false; long stallStart = 0;
                 var seen = new Dictionary<string, int>(); // breadcrumbs sampled every 500 ms while the UI thread is stuck
                 while (true)
                 {
@@ -397,32 +436,33 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     try
                     {
                         if (ui.IsDisposed) return;
-                        long sent = Environment.TickCount;
+                        long sent = MonoClock.ElapsedMilliseconds;
                         // Sleep/hibernate pauses this thread too, so a loop gap >5 s means the PC was suspended: that is not a UI hang. Reset instead of killing the dock on wake.
-                        if (sent - lastLoop > 5000) { if (logged) { logged = false; seen.Clear(); } lastPong = sent; Log("StallWatch: system resume gap " + (sent - lastLoop) + " ms, ignored"); }
+                        if (sent - lastLoop > 5000) { if (logged) { logged = false; seen.Clear(); } System.Threading.Interlocked.Exchange(ref lastPong, sent); Log("StallWatch: system resume gap " + (sent - lastLoop) + " ms, ignored"); }
                         lastLoop = sent;
-                        long pong = lastPong;
-                        if (sent - pong > 1200)
+                        long pong = System.Threading.Interlocked.Read(ref lastPong);
+                        long gap = sent - pong;
+                        if (gap > 1200)
                         {
-                            if (!logged) { logged = true; stallStart = pong; cpu0 = ThreadCpu(); seen.Clear(); faults0 = PageFaults(); Log("UI STALL begin (no response for " + (sent - pong) + " ms) last mark=" + Mark + "; DockScan running " + DockScan.RunningMs + " ms"); }
+                            if (!logged) { logged = true; stallStart = pong; cpu0 = ThreadCpu(); seen.Clear(); faults0 = PageFaults(); Log("UI STALL begin (no response for " + gap + " ms) last mark=" + Mark + "; DockScan running " + DockScan.RunningMs + " ms"); }
                             // Once per stall past 2 s, at most every 10 s.
-                            if (sent - pong > 2000 && dumpedStall != stallStart && (lastDump == 0 || sent - lastDump > 10000)) { dumpedStall = stallStart; lastDump = sent; DumpUiStack(uiThread); }
+                            if (gap > 2000 && dumpedStall != stallStart && (lastDump < 0 || sent - lastDump > 10000)) { dumpedStall = stallStart; lastDump = sent; DumpUiStack(uiThread); }
                             string mk = Mark ?? ""; int c; seen.TryGetValue(mk, out c); seen[mk] = c + 1;
                             // Frozen for a full minute: restart cleanly instead of leaving a dead dock and bar on screen.
-                            if (sent - pong > 60000 && !QuitRequested) { Log("UI HUNG 60 s at mark=" + mk + ": restarting"); Relaunch(); try { TaskbarControl.Restore(); } catch { } Process.GetCurrentProcess().Kill(); } if (c == 0 && seen.Count > 1) Log("UI STALL still stuck, now at mark=" + mk);
+                            if (gap > 60000 && !QuitRequested) { Log("UI HUNG 60 s at mark=" + mk + ": restarting"); Relaunch(); try { TaskbarControl.Restore(); } catch { } Process.GetCurrentProcess().Kill(); } if (c == 0 && seen.Count > 1) Log("UI STALL still stuck, now at mark=" + mk);
                         }
                         else if (logged) { logged = false; Log("UI STALL end after ~" + (sent - stallStart) + " ms; page faults " + unchecked(PageFaults() - faults0) + "; cpu: " + ThreadDelta(cpu0, uiId) + "; where: " + string.Join(", ", seen.OrderByDescending(k => k.Value).Take(4).Select(k => k.Key + " x" + k.Value).ToArray())); }
-                        ui.BeginInvoke((Action)(() => { long now = Environment.TickCount; if (logged && now - lastPong > 0) { } lastPong = now; }));
+                        ui.BeginInvoke((Action)(() => { System.Threading.Interlocked.Exchange(ref lastPong, MonoClock.ElapsedMilliseconds); }));
                     }
                     catch { }
                 }
             });
             t.IsBackground = true; t.Name = "StallWatch"; t.Priority = System.Threading.ThreadPriority.AboveNormal; t.Start();
 
-            // Watchdog: any UI-thread operation over 200 ms is logged with its breadcrumb; past 500 ms also its stack (at most once a minute).
+            // Watchdog: any UI-thread operation over 200 ms is logged with its breadcrumb; past 500 ms also non-intrusive diagnostics.
             var w = new System.Threading.Thread(() =>
             {
-                var answered = new System.Threading.ManualResetEventSlim(false); int dumpedAt = 0; bool dumped = false;
+                var answered = new System.Threading.ManualResetEventSlim(false); long dumpedAt = -1;
                 while (true)
                 {
                     System.Threading.Thread.Sleep(150);
@@ -434,7 +474,11 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                         ui.BeginInvoke((Action)(() => answered.Set()));
                         if (answered.Wait(200)) continue;
                         string mark = Mark;
-                        if (!answered.Wait(300) && (!dumped || unchecked(Environment.TickCount - dumpedAt) > 10000)) { dumped = true; dumpedAt = Environment.TickCount; DumpUiStack(uiThread); }
+                        if (!answered.Wait(300))
+                        {
+                            long nowMs = MonoClock.ElapsedMilliseconds;
+                            if (dumpedAt < 0 || nowMs - dumpedAt > 10000) { dumpedAt = nowMs; DumpUiStack(uiThread); }
+                        }
                         answered.Wait(60000);
                         if (sw.ElapsedMilliseconds < 55000) Log("UI SLOW " + sw.ElapsedMilliseconds + " ms mark=" + mark);
                     }
@@ -999,7 +1043,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                 Win32.SHAppBarMessage(3, ref data); // ABM_SETPOS
                 dockReserved = true;
                 dockReservedHeight = h;
-                DockClamp.Top = screen.Bottom - h; DockClamp.Monitor = screen; DockClamp.Start(); // backstop for apps that ignore the work area
+                DockClamp.SetDock(screen.Bottom - h, screen); DockClamp.Start(); // backstop for apps that ignore the work area
             }
             catch { }
         }
@@ -1008,7 +1052,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         {
             if (!dockReserved) return;
             dockReserved = false;
-            DockClamp.Top = 0;
+            DockClamp.ClearDock();
             var data = new Win32.APPBARDATA();
             data.cbSize = Marshal.SizeOf(typeof(Win32.APPBARDATA));
             data.hWnd = Handle;

@@ -53,17 +53,19 @@ pub fn screenshot() {
             toast("Screenshot failed");
             return;
         }
-        // clipboard gets its own copy (the clipboard owns it afterwards)
-        let copy = CopyImage(HANDLE(bmp.0), IMAGE_BITMAP, 0, 0, LR_COPYRETURNORG);
+        // clipboard gets its own independent copy (the clipboard owns it afterwards)
+        let copy = CopyImage(HANDLE(bmp.0), IMAGE_BITMAP, 0, 0, LR_DEFAULTCOLOR);
         if let Ok(copy) = copy {
-            if OpenClipboard(None).is_ok() {
-                let _ = EmptyClipboard();
-                if SetClipboardData(2, Some(HANDLE(copy.0))).is_err() {
+            if !copy.0.is_null() && copy.0 != bmp.0 {
+                if OpenClipboard(None).is_ok() {
+                    let _ = EmptyClipboard();
+                    if SetClipboardData(2, Some(HANDLE(copy.0))).is_err() {
+                        let _ = DeleteObject(HGDIOBJ(copy.0));
+                    }
+                    let _ = CloseClipboard();
+                } else {
                     let _ = DeleteObject(HGDIOBJ(copy.0));
                 }
-                let _ = CloseClipboard();
-            } else {
-                let _ = DeleteObject(HGDIOBJ(copy.0));
             }
         }
         let hb = bmp.0 as isize;

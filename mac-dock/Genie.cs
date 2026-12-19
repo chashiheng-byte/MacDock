@@ -890,19 +890,28 @@ namespace MacDock
         // Window corners are round: the screen copy has the desktop in them. Make them see-through (anti-aliased).
         static void Round(uint* p, int w, int h, int rad)
         {
+            if (p == null || w <= 0 || h <= 0 || rad <= 0) return;
+            int maxRad = Math.Min(w, h) / 2;
+            if (rad > maxRad) rad = maxRad;
+            if (rad <= 0) return;
+            long total = (long)w * h;
             for (int cy = 0; cy < rad; cy++)
                 for (int cx = 0; cx < rad; cx++)
                 {
                     double dx = rad - (cx + 0.5), dy = rad - (cy + 0.5);
                     double cov = Math.Max(0, Math.Min(1, rad - Math.Sqrt(dx * dx + dy * dy) + 0.5));
                     if (cov >= 1) continue;
-                    Scale(p, cy * w + cx, cov); Scale(p, cy * w + (w - 1 - cx), cov);
-                    Scale(p, (h - 1 - cy) * w + cx, cov); Scale(p, (h - 1 - cy) * w + (w - 1 - cx), cov);
+                    int rx = w - 1 - cx, by = h - 1 - cy;
+                    Scale(p, (long)cy * w + cx, total, cov);
+                    Scale(p, (long)cy * w + rx, total, cov);
+                    Scale(p, (long)by * w + cx, total, cov);
+                    Scale(p, (long)by * w + rx, total, cov);
                 }
         }
 
-        static void Scale(uint* p, int i, double f)
+        static void Scale(uint* p, long i, long total, double f)
         {
+            if (i < 0 || i >= total) return;
             uint v = p[i];
             uint a = (uint)(((v >> 24) & 255) * f), r = (uint)(((v >> 16) & 255) * f), g = (uint)(((v >> 8) & 255) * f), b = (uint)((v & 255) * f);
             p[i] = (a << 24) | (r << 16) | (g << 8) | b;
@@ -1574,14 +1583,14 @@ namespace MacDock
 
         public bool Pop(Bitmap picture, Rectangle at, bool open, int ms, float solid, Action covered, Action done, Point from)
         {
-            if (running || !EnsureGpu() || !screen.Contains(at)) return false;
+            if (running || picture == null || picture.Width <= 0 || picture.Height <= 0 || at.Width <= 0 || at.Height <= 0 || !EnsureGpu() || !screen.Contains(at)) return false;
             DropStand();
             Cloak(true);
             DockForm dock = DockForm.Instance;
             try
             {
                 var data = picture.LockBits(new Rectangle(0, 0, picture.Width, picture.Height), System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                try { gpu.Still(data.Scan0, picture, screen, at, dock != null && dock.IsHandleCreated ? dock.Handle : new IntPtr(-1)); gpu.From = from; if (open) gpu.Pop(true, ms, solid); else gpu.Hold(solid); }
+                try { gpu.Still(data.Scan0, data.Width, data.Height, data.Stride, picture, screen, at, dock != null && dock.IsHandleCreated ? dock.Handle : new IntPtr(-1)); gpu.From = from; if (open) gpu.Pop(true, ms, solid); else gpu.Hold(solid); }
                 finally { picture.UnlockBits(data); }
             }
             catch (Exception ex) { Program.Log(ex); try { gpu.Hide(); } catch { } return false; }
@@ -1598,7 +1607,16 @@ namespace MacDock
         {
             DockForm dock = DockForm.Instance;
             if (!gpu.Committed && clock.ElapsedMilliseconds < 120) return;
-            if (popCovered != null) { Action c = popCovered; popCovered = null; DwmFlush(); dock.BeginInvoke(new Action(() => { try { c(); } finally { popHidden = true; } })); return; }
+            Action c = System.Threading.Interlocked.Exchange(ref popCovered, null);
+            if (c != null)
+            {
+                DwmFlush();
+                if (dock != null && dock.IsHandleCreated)
+                    dock.BeginInvoke(new Action(() => { try { c(); } catch (Exception ex) { Program.Log(ex); } finally { popHidden = true; } }));
+                else
+                    popHidden = true;
+                return;
+            }
             // closing: the picture stays still until the real window is gone, else both show at once as a double image
             if (popShrink)
             {
@@ -1607,10 +1625,13 @@ namespace MacDock
                 return;
             }
             if (clock.ElapsedMilliseconds < popMs + 20) return;
-            if (zoomChange != null)
+            Action done = System.Threading.Interlocked.Exchange(ref zoomChange, null);
+            if (done != null)
             {
-                Action done = zoomChange; zoomChange = null;
-                dock.BeginInvoke(new Action(() => { try { done(); } catch (Exception ex) { Program.Log(ex); } finally { zoomChanged = true; } }));
+                if (dock != null && dock.IsHandleCreated)
+                    dock.BeginInvoke(new Action(() => { try { done(); } catch (Exception ex) { Program.Log(ex); } finally { zoomChanged = true; } }));
+                else
+                    zoomChanged = true;
                 return;
             }
             if (!zoomChanged) return;
@@ -2165,10 +2186,19 @@ namespace MacDock
             if (phase >= 10)
             {
                 // never leave the window hidden, whatever stopped this
-                Action pending = zoomChange; zoomChange = null;
+                Action covered = System.Threading.Interlocked.Exchange(ref popCovered, null);
+                Action pending = System.Threading.Interlocked.Exchange(ref zoomChange, null);
+                popShrink = false; popHidden = true;
                 DockForm d = DockForm.Instance;
-                if (pending != null && d != null && d.IsHandleCreated) d.BeginInvoke(pending);
-                SetShown(source, true);
+                if ((covered != null || pending != null) && d != null && d.IsHandleCreated)
+                {
+                    d.BeginInvoke(new Action(() =>
+                    {
+                        if (covered != null) { try { covered(); } catch (Exception ex) { Program.Log(ex); } }
+                        if (pending != null) { try { pending(); } catch (Exception ex) { Program.Log(ex); } }
+                    }));
+                }
+                if (source != IntPtr.Zero) SetShown(source, true);
                 watchdog.Stop(); vsync.Sleep();
                 try { gpu.Hide(); } catch (Exception ex) { Program.Log(ex); }
                 lastGpuUseAt = Environment.TickCount;

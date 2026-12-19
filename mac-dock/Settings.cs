@@ -94,57 +94,63 @@ namespace MacDock
         }
 
         public static event Action<string> Saved;
-        public static void SetBool(string key, bool on) { Set(key, on ? "on" : "off", false); var saved = Saved; if (saved != null) saved(key); }
+        public static void SetBool(string key, bool on)
+        {
+            if (!Set(key, on ? "on" : "off", false)) return;
+            var saved = Saved;
+            if (saved != null) saved(key);
+        }
 
         // value == null removes the line. useEquals writes "@key = value", otherwise "@key value".
-        public static void Set(string key, string value, bool useEquals)
+        public static bool Set(string key, string value, bool useEquals)
         {
             lock (gate)
             {
-                // Readers (this dock's other threads, scanners) can hold dock.txt for a moment: try again before telling the user.
-                for (int attempt = 1; ; attempt++)
                 try
                 {
+                    if (SettingsStore.IsProtected(AppPaths.Config))
+                        throw new IOException("Settings file is damaged and protected from overwriting: " + Path.GetFileName(AppPaths.Config));
+
                     lock (SettingsStore.Gate) // read and write as one step, so no other save lands in between
                     {
-                    string[] have = SettingsStore.ReadSettled(AppPaths.Config);
-                    if (have == null && File.Exists(AppPaths.Config)) { Program.Log("dock.txt is blank: not saving " + key + " over it"); return; }
-                    List<string> lines = have == null ? new List<string>() : have.ToList();
-                    string newLine = value == null ? null : (useEquals ? "@" + key + " = " + value : "@" + key + " " + value);
+                        string[] have = SettingsStore.ReadSettled(AppPaths.Config);
+                        if (have == null && File.Exists(AppPaths.Config)) { Program.Log("dock.txt is blank: not saving " + key + " over it"); return false; }
+                        List<string> lines = have == null ? new List<string>() : have.ToList();
+                        string newLine = value == null ? null : (useEquals ? "@" + key + " = " + value : "@" + key + " " + value);
 
-                    int first = -1;
-                    for (int i = lines.Count - 1; i >= 0; i--)
-                    {
-                        if (!IsKey(lines[i], key)) continue;
-                        lines.RemoveAt(i);
-                        first = i;
-                    }
-                    if (newLine != null)
-                    {
-                        if (first < 0)
+                        int first = -1;
+                        for (int i = lines.Count - 1; i >= 0; i--)
                         {
-                            // Before the first pin, after the leading comments and options.
-                            first = lines.Count;
-                            for (int i = 0; i < lines.Count; i++)
-                            {
-                                string t = lines[i].Trim();
-                                if (t.Length == 0 || t.StartsWith("#") || t.StartsWith("@")) continue;
-                                first = i;
-                                break;
-                            }
+                            if (!IsKey(lines[i], key)) continue;
+                            lines.RemoveAt(i);
+                            first = i;
                         }
-                        lines.Insert(first, newLine);
-                    }
-                    SettingsStore.WriteLines(AppPaths.Config, lines, new UTF8Encoding(true));
-                    ForgetMemo();
-                    return;
+                        if (newLine != null)
+                        {
+                            if (first < 0)
+                            {
+                                // Before the first pin, after the leading comments and options.
+                                first = lines.Count;
+                                for (int i = 0; i < lines.Count; i++)
+                                {
+                                    string t = lines[i].Trim();
+                                    if (t.Length == 0 || t.StartsWith("#") || t.StartsWith("@")) continue;
+                                    first = i;
+                                    break;
+                                }
+                            }
+                            lines.Insert(first, newLine);
+                        }
+                        SettingsStore.WriteLines(AppPaths.Config, lines, new UTF8Encoding(true));
+                        ForgetMemo();
+                        return true;
                     }
                 }
                 catch (Exception ex)
                 {
-                    if (ex is IOException && attempt < 40) { System.Threading.Thread.Sleep(50); continue; }
+                    Program.Log("SetCfg.Set(" + key + "): " + ex.Message);
                     MacBox.Show("Could not save settings:\n" + ex.Message, "MacDock", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    return false;
                 }
             }
         }

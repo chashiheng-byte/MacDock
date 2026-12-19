@@ -11,6 +11,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -26,7 +27,7 @@ using Microsoft.Win32;
 // ---------- theme, fonts, drawing helpers ----------
 static class T
 {
-    public static bool Dark, Zh = true; public static float Scale = 1f;
+    public static bool Dark, Zh = true, Silent, Inited; public static float Scale = 1f;
     public static Color Side, Content, Text, Sub, Line, Accent, AccentDown, Btn, BtnHover, BtnLine, Green, Red;
     public static Bitmap Logo;
     static FontFamily reg, semi, cjk; static PrivateFontCollection pfc;
@@ -70,6 +71,7 @@ static class T
         }
         try { byte[] ico = Read("bin/macdock.ico"); if (ico != null) Logo = LargestImage(ico); } catch { }
         if (Logo == null) Logo = Icon.ExtractAssociatedIcon(Application.ExecutablePath).ToBitmap(); // the embedded logo
+        Inited = true;
     }
     // Largest image of an .ico. Its PNG entries are decoded directly: Icon.ToBitmap() fails on them.
     static Bitmap LargestImage(byte[] ico)
@@ -88,7 +90,9 @@ static class T
     {
         string k = (Zh && cjk != null ? "c" : "") + px + (bold ? "b" : "r"); Font f;
         if (cache.TryGetValue(k, out f)) return f;
-        FontFamily fam = (Zh && cjk != null) ? cjk : (bold ? semi : reg); FontStyle st = FontStyle.Regular;
+        FontFamily fam = (Zh && cjk != null) ? cjk : (bold ? semi : reg);
+        if (fam == null) fam = SystemFonts.MessageBoxFont != null ? SystemFonts.MessageBoxFont.FontFamily : FontFamily.GenericSansSerif;
+        FontStyle st = FontStyle.Regular;
         if (bold && (fam == cjk || semi == reg) && fam.IsStyleAvailable(FontStyle.Bold)) st = FontStyle.Bold;
         f = new Font(fam, px, st, GraphicsUnit.Pixel); cache[k] = f; return f;
     }
@@ -131,7 +135,7 @@ static class T
         for (int i = 6; i >= 1; i--)
             using (var b = new SolidBrush(Color.FromArgb(Dark ? 14 : 9, 0, 0, 0)))
                 g.FillEllipse(b, x + s * 0.1f - i, y + s * 0.88f - i * 0.4f, s * 0.8f + i * 2, s * 0.12f + i * 0.8f);
-        g.DrawImage(Logo, new RectangleF(x, y, s, s));
+        if (Logo != null) g.DrawImage(Logo, new RectangleF(x, y, s, s));
     }
     public static void DwmDark(IntPtr h) { int v = Dark ? 1 : 0; try { DwmSetWindowAttribute(h, 20, ref v, 4); DwmSetWindowAttribute(h, 19, ref v, 4); } catch { } }
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
@@ -147,11 +151,13 @@ class MacAlert : Form
     string title, msg; string[] btns; int def, cancel, hot = -1, pressed = -1, result = -1; float sc; float lw = 440, lh; RectangleF[] rects; System.Windows.Forms.Timer tm = new System.Windows.Forms.Timer();
     public static int Ask(IWin32Window owner, string title, string msg, string[] buttons, int defIdx, int cancelIdx)
     {
+        if (T.Silent) return cancelIdx;
+        if (!T.Inited) T.Init(T.SystemDark());
         using (var a = new MacAlert(title, msg, buttons, defIdx, cancelIdx)) { a.ShowDialog(owner); return a.result; }
     }
     MacAlert(string t, string m, string[] b, int d, int c)
     {
-        title = t; msg = m; btns = b; def = d; cancel = c; sc = T.Scale;
+        title = t; msg = m; btns = b; def = d; cancel = c; sc = T.Scale > 0f ? T.Scale : 1f;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; StartPosition = FormStartPosition.CenterParent;
         Text = T.L("MacDock 安装程序", "MacDock Setup"); AutoScaleMode = AutoScaleMode.None; KeyPreview = true; Opacity = 0;
@@ -508,10 +514,264 @@ class Wizard : Form
 
 static class Setup
 {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool MoveFileEx(string from, string to, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileEx(string from, string to, int flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SendNotifyMessage(IntPtr hWnd, uint msg, IntPtr wParam, string lParam);
+    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int left, top, right, bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage, uEdge; public RECT rc; public IntPtr lParam; }
+    const int MOVEFILE_DELAY_UNTIL_REBOOT = 4, SW_SHOWNA = 8;
+    const uint ABM_SETSTATE = 0x0000000A, ABS_ALWAYSONTOP = 2, WM_SETTINGCHANGE = 0x001A;
     static string logFile;
     // Every change is written to <install>\install.log, so a user or a scanner can see exactly what was done.
     static void Log(string line) { try { if (logFile != null) File.AppendAllText(logFile, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + line + Environment.NewLine); } catch { } }
+    static bool IsAdministrator()
+    {
+        try
+        {
+            using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                return id != null && new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch { return false; }
+    }
+    static List<IntPtr> TrayWindows()
+    {
+        var list = new List<IntPtr>();
+        IntPtr primary = FindWindow("Shell_TrayWnd", null);
+        if (primary != IntPtr.Zero) list.Add(primary);
+        IntPtr sec = IntPtr.Zero;
+        while ((sec = FindWindowEx(IntPtr.Zero, sec, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero) list.Add(sec);
+        return list;
+    }
+    static bool IsTaskbarHidden()
+    {
+        foreach (IntPtr h in TrayWindows()) if (!IsWindowVisible(h)) return true;
+        return false;
+    }
+    static void RestoreTaskbarNative(string dest)
+    {
+        try
+        {
+            uint state = ABS_ALWAYSONTOP;
+            string[] stateFiles = new[] { Path.Combine(dest, "bin", "taskbar-state.txt"), Path.Combine(dest, "taskbar-state.txt") };
+            foreach (string sf in stateFiles)
+            {
+                try
+                {
+                    uint v;
+                    if (File.Exists(sf) && uint.TryParse(File.ReadAllText(sf).Trim(), out v)) { state = v; break; }
+                }
+                catch { }
+            }
+            List<IntPtr> trays = TrayWindows();
+            foreach (IntPtr h in trays) ShowWindowAsync(h, SW_SHOWNA);
+            IntPtr primary = FindWindow("Shell_TrayWnd", null);
+            if (primary != IntPtr.Zero)
+            {
+                var data = new APPBARDATA();
+                data.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                data.hWnd = primary;
+                data.lParam = (IntPtr)state;
+                SHAppBarMessage(ABM_SETSTATE, ref data);
+                foreach (IntPtr h in trays) SendNotifyMessage(h, WM_SETTINGCHANGE, IntPtr.Zero, "TraySettings");
+            }
+            foreach (string sf in stateFiles) { try { if (File.Exists(sf)) File.Delete(sf); } catch { } }
+            Log("restored taskbar via Win32 fallback (state=" + state + ")");
+        }
+        catch (Exception ex) { Log("Win32 taskbar restore failed: " + ex.Message); }
+    }
+    // Stops all resident MacDock processes first (waiting until they exit), then restores the taskbar.
+    static void StopMacDockAndRestoreTaskbar(string dest)
+    {
+        bool forceKilled = false;
+        Process[] running = Process.GetProcessesByName("MacDock");
+        if (running.Length > 0)
+        {
+            Log("stopping running MacDock (" + running.Length + " process(es))");
+            try
+            {
+                using (EventWaitHandle ev = EventWaitHandle.OpenExisting("MacDockQuitEvent")) ev.Set();
+            }
+            catch { }
+            int waited = 0;
+            while (waited < 4000)
+            {
+                bool anyAlive = false;
+                foreach (Process p in running)
+                {
+                    try { if (!p.HasExited) { anyAlive = true; break; } } catch { }
+                }
+                if (!anyAlive) break;
+                Thread.Sleep(100);
+                waited += 100;
+            }
+        }
+        foreach (Process p in running) { try { p.Dispose(); } catch { } }
+
+        for (int round = 0; round < 3; round++)
+        {
+            Process[] left = Process.GetProcessesByName("MacDock");
+            if (left.Length == 0) break;
+            foreach (Process p in left)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        forceKilled = true;
+                        Log("killing MacDock pid=" + p.Id);
+                        p.Kill();
+                        p.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                finally { try { p.Dispose(); } catch { } }
+            }
+            Thread.Sleep(150);
+        }
+
+        string binExe = Path.Combine(dest, "bin", "MacDock.exe");
+        string flatExe = Path.Combine(dest, "MacDock.exe");
+        string restoreExe = File.Exists(binExe) ? binExe : (File.Exists(flatExe) ? flatExe : null);
+        bool hasStateFile = File.Exists(Path.Combine(dest, "bin", "taskbar-state.txt")) || File.Exists(Path.Combine(dest, "taskbar-state.txt"));
+
+        if (forceKilled || hasStateFile || IsTaskbarHidden())
+        {
+            bool restored = false;
+            if (restoreExe != null)
+            {
+                try
+                {
+                    using (Process rp = Process.Start(new ProcessStartInfo(restoreExe, "/restore") { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(restoreExe) }))
+                    {
+                        if (rp != null)
+                        {
+                            if (!rp.WaitForExit(5000))
+                            {
+                                Log("restore helper timed out, killing");
+                                try { rp.Kill(); rp.WaitForExit(2000); } catch { }
+                            }
+                            else if (rp.ExitCode == 0)
+                            {
+                                restored = true;
+                                Log("restored taskbar via " + restoreExe + " /restore");
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex) { Log("restore helper failed: " + ex.Message); }
+            }
+            if (!restored || IsTaskbarHidden()) RestoreTaskbarNative(dest);
+        }
+    }
+    static bool TryDeleteFile(string path, ref string lastErr)
+    {
+        try
+        {
+            if (!File.Exists(path)) return true;
+            try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+            File.Delete(path);
+            return !File.Exists(path);
+        }
+        catch (Exception ex) { lastErr = path + ": " + ex.Message; return false; }
+    }
+    static bool TryDeleteDirectory(string dir, ref string lastErr)
+    {
+        if (!Directory.Exists(dir)) return true;
+        bool ok = true;
+        try
+        {
+            foreach (string sub in Directory.GetDirectories(dir))
+                if (!TryDeleteDirectory(sub, ref lastErr)) ok = false;
+            foreach (string f in Directory.GetFiles(dir))
+                if (!TryDeleteFile(f, ref lastErr)) ok = false;
+            if (ok)
+            {
+                try { File.SetAttributes(dir, FileAttributes.Normal); } catch { }
+                Directory.Delete(dir, false);
+            }
+        }
+        catch (Exception ex) { lastErr = dir + ": " + ex.Message; ok = false; }
+        return ok && !Directory.Exists(dir);
+    }
+    // Two-phase cleanup: remove everything except Setup.exe first so Uninstall registration stays retryable if core files are locked.
+    static bool RemoveInstallDir(string dest, string self, out bool canRetryViaSetup, out string lastErr)
+    {
+        lastErr = null;
+        string setupExe = Path.Combine(dest, "Setup.exe");
+        canRetryViaSetup = File.Exists(setupExe);
+        if (!Directory.Exists(dest)) return true;
+
+        bool phase1Ok = false;
+        for (int i = 0; i < 10; i++)
+        {
+            if (!Directory.Exists(dest)) { phase1Ok = true; break; }
+            bool allGone = true;
+            try
+            {
+                foreach (string sub in Directory.GetDirectories(dest))
+                    if (!TryDeleteDirectory(sub, ref lastErr)) allGone = false;
+                foreach (string f in Directory.GetFiles(dest))
+                {
+                    if (string.Equals(Path.GetFileName(f), "Setup.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!TryDeleteFile(f, ref lastErr)) allGone = false;
+                }
+            }
+            catch (Exception ex) { lastErr = ex.Message; allGone = false; }
+            if (allGone) { phase1Ok = true; break; }
+            Thread.Sleep(500);
+        }
+        if (!phase1Ok)
+        {
+            canRetryViaSetup = File.Exists(setupExe);
+            return false;
+        }
+
+        for (int i = 0; i < 10 && Directory.Exists(dest); i++)
+        {
+            if (File.Exists(setupExe)) TryDeleteFile(setupExe, ref lastErr);
+            if (!File.Exists(setupExe))
+            {
+                try { Directory.Delete(dest, false); }
+                catch (Exception ex) { lastErr = dest + ": " + ex.Message; }
+            }
+            if (!Directory.Exists(dest)) return true;
+            Thread.Sleep(500);
+        }
+
+        if (Directory.Exists(dest) && !File.Exists(setupExe))
+        {
+            // Keep Setup.exe available so the retained Uninstall entry stays valid for retry.
+            try { File.Copy(self, setupExe, true); } catch { }
+        }
+        canRetryViaSetup = File.Exists(setupExe);
+        return !Directory.Exists(dest);
+    }
+    static void CleanupTempUninstaller(string self)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
+        try
+        {
+            if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(tmp), StringComparison.OrdinalIgnoreCase)) return;
+        }
+        catch { return; }
+
+        if (IsAdministrator())
+        {
+            if (!MoveFileEx(self, null, MOVEFILE_DELAY_UNTIL_REBOOT))
+                Log("MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT) failed for temp uninstaller, win32 error=" + Marshal.GetLastWin32Error());
+            else
+                Log("scheduled temp uninstaller removal on reboot");
+        }
+        else
+        {
+            // Per-user (asInvoker) uninstall: MOVEFILE_DELAY_UNTIL_REBOOT requires HKLM admin rights and always fails with ERROR_ACCESS_DENIED (5).
+            Log("non-admin uninstall: skipped MOVEFILE_DELAY_UNTIL_REBOOT for " + self);
+        }
+    }
     // Removes the guard task of older versions through the Task Scheduler API (no schtasks.exe).
     static void DeleteGuardTask()
     {
@@ -631,6 +891,13 @@ static class Setup
             string exe = Path.Combine(dest, "bin", "MacDock.exe");
             File.Copy(Assembly.GetExecutingAssembly().Location, Path.Combine(dest, "Setup.exe"), true);
             Log("copied Setup.exe (the uninstaller)");
+            try
+            {
+                string oldTmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
+                if (File.Exists(oldTmp) && !string.Equals(Path.GetFullPath(Assembly.GetExecutingAssembly().Location), Path.GetFullPath(oldTmp), StringComparison.OrdinalIgnoreCase))
+                    File.Delete(oldTmp);
+            }
+            catch { }
             // Start Menu shortcut
             Type sh = Type.GetTypeFromProgID("WScript.Shell"); object w = Activator.CreateInstance(sh);
             object lnk = sh.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, w, new object[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "MacDock.lnk") });
@@ -672,14 +939,19 @@ static class Setup
         string dest = Dest();
         T.Zh = Array.IndexOf(args, "/en") < 0;
         bool silent = Array.IndexOf(args, "/S") >= 0;
+        T.Silent = silent;
         // "/extract <folder>": only unpacks the files there (no registry, task, shortcut or launch).
         if (args.Length == 2 && args[0] == "/extract") { Extract(Path.GetFullPath(args[1]), null); return 0; }
-        Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) T.Scale = Math.Max(1f, g.DpiX / 96f);
         // "/preview [step 0-5] [dark|light]": shows the wizard only (the install is simulated, nothing is written).
         bool preview = Array.IndexOf(args, "/preview") >= 0;
-        bool dark = Array.IndexOf(args, "dark") >= 0 || (Array.IndexOf(args, "light") < 0 && T.SystemDark());
-        if (!silent || preview) T.Init(dark);
+        if (preview) { silent = false; T.Silent = false; }
+        if (!silent || preview)
+        {
+            Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+            using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) T.Scale = Math.Max(1f, g.DpiX / 96f);
+            bool dark = Array.IndexOf(args, "dark") >= 0 || (Array.IndexOf(args, "light") < 0 && T.SystemDark());
+            T.Init(dark);
+        }
         if (preview)
         {
             int st = 0; foreach (string a in args) { int n; if (int.TryParse(a, out n) && n >= 0 && n <= 5) st = n; }
@@ -688,27 +960,64 @@ static class Setup
         if (Array.IndexOf(args, "/uninstall") >= 0)
         {
             string self = Assembly.GetExecutingAssembly().Location;
+            string tmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
+            bool runningFromTemp = false;
+            try { runningFromTemp = string.Equals(Path.GetFullPath(self), Path.GetFullPath(tmp), StringComparison.OrdinalIgnoreCase); } catch { }
             if (Array.IndexOf(args, "/final") < 0)
             {
                 if (!silent && MacAlert.Ask(null, T.L("移除 MacDock？", "Remove MacDock?"), T.L("你在 %APPDATA%\\MacDock 中的固定项和设置，以及 %LOCALAPPDATA%\\MacDockModels 中已下载的 Siri 模型都会保留。", "Your pins and settings in %APPDATA%\\MacDock and downloaded Siri models in %LOCALAPPDATA%\\MacDockModels are kept."), new[] { T.L("取消", "Cancel"), T.L("移除", "Remove") }, 1, 0) != 1) return 1;
-                // Run the removal from a temp copy so the install folder (and this exe) can be deleted normally: no cmd/timeout self-delete trick.
-                string tmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
-                File.Copy(self, tmp, true);
-                Process.Start(new ProcessStartInfo(tmp, "/uninstall /final" + (silent ? " /S" : "")) { UseShellExecute = false });
-                return 0;
+                if (!runningFromTemp)
+                {
+                    // Run the removal from a temp copy so the install folder (and this exe) can be deleted normally: no cmd/timeout self-delete trick.
+                    try
+                    {
+                        File.Copy(self, tmp, true);
+                        string finalArgs = "/uninstall /final" + (silent ? " /S" : "") + (T.Zh ? "" : " /en");
+                        Process.Start(new ProcessStartInfo(tmp, finalArgs) { UseShellExecute = false });
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        logFile = Path.Combine(Path.GetTempPath(), "MacDock-uninstall.log");
+                        Log("failed to start uninstall helper: " + ex.Message);
+                        if (!silent) MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法启动卸载程序：", "Could not start the uninstaller: ") + ex.Message, new[] { T.L("好", "OK") }, 0, 0);
+                        return 2;
+                    }
+                }
             }
-            string ex = Path.Combine(dest, "bin", "MacDock.exe");
-            try { if (File.Exists(ex)) Process.Start(ex, "/restore").WaitForExit(5000); } catch { } // brings the Windows taskbar back
-            foreach (var p in Process.GetProcessesByName("MacDock")) { try { p.Kill(); p.WaitForExit(3000); } catch { } }
-            if (!KeepModels(dest)) { MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法将已下载的 Siri 模型移出 " + dest + "。请关闭正在使用它们的程序后重试。", "The downloaded Siri models could not be moved out of " + dest + ". Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0); return 2; }
-            if (!KeepUserData(dest)) { MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法复制你在 " + dest + " 中的文件。请关闭正在使用它们的程序后重试。", "Your files in " + dest + " could not be copied out. Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0); return 2; }
+            logFile = Path.Combine(Path.GetTempPath(), "MacDock-uninstall.log");
+            Log("uninstall started (silent=" + silent + ", dest=" + dest + ")");
             DeleteGuardTask();
-            try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) k.DeleteValue("MacDock", false); } catch { }
+            StopMacDockAndRestoreTaskbar(dest);
+            if (!KeepModels(dest))
+            {
+                Log("uninstall aborted: KeepModels failed for " + dest);
+                if (!silent) MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法将已下载的 Siri 模型移出 " + dest + "。请关闭正在使用它们的程序后重试。", "The downloaded Siri models could not be moved out of " + dest + ". Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0);
+                return 2;
+            }
+            if (!KeepUserData(dest))
+            {
+                Log("uninstall aborted: KeepUserData failed for " + dest);
+                if (!silent) MacAlert.Ask(null, T.L("未能移除 MacDock", "MacDock was not removed"), T.L("无法复制你在 " + dest + " 中的文件。请关闭正在使用它们的程序后重试。", "Your files in " + dest + " could not be copied out. Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0);
+                return 2;
+            }
+            try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true)) if (k != null) k.DeleteValue("MacDock", false); } catch { }
+            bool canRetryViaSetup; string removeErr;
+            if (!RemoveInstallDir(dest, self, out canRetryViaSetup, out removeErr))
+            {
+                Log("uninstall incomplete: failed to remove " + dest + (string.IsNullOrEmpty(removeErr) ? "" : " (" + removeErr + ")"));
+                if (!canRetryViaSetup)
+                    try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\MacDock", false); } catch { }
+                if (!silent) MacAlert.Ask(null, T.L("未能完全移除 MacDock", "MacDock was not completely removed"), T.L("无法删除 " + dest + " 中的部分文件。请关闭正在使用它们的程序后重试。", "Some files in " + dest + " could not be deleted. Close programs using them and try again."), new[] { T.L("好", "OK") }, 0, 0);
+                return 3;
+            }
+            string binExe = Path.Combine(dest, "bin", "MacDock.exe");
+            string flatExe = Path.Combine(dest, "MacDock.exe");
             try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\MacDock", false); } catch { }
-            try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", true)) k.DeleteValue(ex, false); } catch { }
+            try { using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\DirectX\UserGpuPreferences", true)) if (k != null) { k.DeleteValue(binExe, false); k.DeleteValue(flatExe, false); } } catch { }
             try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "MacDock.lnk")); } catch { }
-            for (int i = 0; i < 10 && Directory.Exists(dest); i++) { try { Directory.Delete(dest, true); } catch { Thread.Sleep(500); } }
-            MoveFileEx(self, null, 4); // delete this temp copy at next restart
+            CleanupTempUninstaller(self);
+            Log("uninstall complete");
             return 0;
         }
         // A developer "live" install (flat layout, deployed by mac-dock\bi.ps1) must stay the only copy.

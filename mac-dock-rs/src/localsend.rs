@@ -201,41 +201,268 @@ fn respond(s: &mut TcpStream, code: u16, body: &str) {
         200 => "OK",
         400 => "Bad Request",
         403 => "Forbidden",
+        404 => "Not Found",
+        413 => "Payload Too Large",
+        500 => "Internal Server Error",
         _ => "Error",
     };
     let _ = write!(s, "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", code, text, body.len(), body);
+}
+
+const MAX_HEADER_LINES: usize = 128;
+const MAX_HEADER_LINE_LEN: usize = 8192;
+const MAX_TRAILER_LINES: usize = 64;
+const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+static UPLOAD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Debug, PartialEq, Eq)]
+enum BodyFraming {
+    Chunked,
+    ContentLength(u64),
+    None,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BodyError {
+    BadRequest,
+    Incomplete,
+    PayloadTooLarge,
+    Io,
+}
+
+impl BodyError {
+    fn http_status(&self) -> u16 {
+        match self {
+            BodyError::BadRequest | BodyError::Incomplete => 400,
+            BodyError::PayloadTooLarge => 413,
+            BodyError::Io => 500,
+        }
+    }
+}
+
+/// 读取一行（以 `\n` 结尾），限制单行最大字节数，遇到纯 EOF 返回 Ok(None)。
+fn read_line_limited<R: BufRead>(r: &mut R, max_len: usize) -> Result<Option<String>, BodyError> {
+    let mut out = Vec::new();
+    loop {
+        let avail = match r.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(BodyError::Io),
+        };
+        if avail.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(out).map(Some).map_err(|_| BodyError::BadRequest);
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len().saturating_add(take) > max_len {
+                return Err(BodyError::BadRequest);
+            }
+            out.extend_from_slice(&avail[..take]);
+            r.consume(take);
+            return String::from_utf8(out).map(Some).map_err(|_| BodyError::BadRequest);
+        }
+        if out.len().saturating_add(avail.len()) > max_len {
+            return Err(BodyError::BadRequest);
+        }
+        let n = avail.len();
+        out.extend_from_slice(avail);
+        r.consume(n);
+    }
+}
+
+fn parse_headers<R: BufRead>(r: &mut R) -> Result<BodyFraming, u16> {
+    let mut content_length: Option<u64> = None;
+    let mut transfer_codings: Vec<String> = Vec::new();
+    for _ in 0..MAX_HEADER_LINES {
+        let Some(line) = read_line_limited(r, MAX_HEADER_LINE_LEN).map_err(|e| e.http_status())? else {
+            return Err(400);
+        };
+        let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            if !transfer_codings.is_empty() {
+                if transfer_codings.len() == 1 && transfer_codings[0] == "chunked" {
+                    return Ok(BodyFraming::Chunked);
+                }
+                return Err(400);
+            }
+            return Ok(match content_length {
+                Some(n) => BodyFraming::ContentLength(n),
+                None => BodyFraming::None,
+            });
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            let key = name.trim();
+            if key.eq_ignore_ascii_case("transfer-encoding") {
+                for part in val.split(',') {
+                    let c = part.trim().to_ascii_lowercase();
+                    if !c.is_empty() {
+                        transfer_codings.push(c);
+                    }
+                }
+            } else if key.eq_ignore_ascii_case("content-length") {
+                let parsed = val.trim().parse::<u64>().map_err(|_| 400u16)?;
+                if let Some(prev) = content_length {
+                    if prev != parsed {
+                        return Err(400);
+                    }
+                } else {
+                    content_length = Some(parsed);
+                }
+            }
+        }
+    }
+    Err(400)
+}
+
+fn read_exact_checked<R: Read>(r: &mut R, mut dst: &mut [u8]) -> Result<(), BodyError> {
+    while !dst.is_empty() {
+        match r.read(dst) {
+            Ok(0) => return Err(BodyError::Incomplete),
+            Ok(n) => dst = &mut dst[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(BodyError::Io),
+        }
+    }
+    Ok(())
+}
+
+/// 严格按 RFC 9112 解析 HTTP/1.1 Transfer-Encoding: chunked，校验块头、块数据完整性、块尾 CRLF 及 0\r\n\r\n 终止块。
+fn read_chunked_body<R: BufRead, W: Write>(r: &mut R, w: &mut W, max_bytes: Option<u64>) -> Result<u64, BodyError> {
+    let mut total: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let Some(line) = read_line_limited(r, 4096)? else {
+            return Err(BodyError::Incomplete);
+        };
+        if !line.ends_with('\n') {
+            return Err(BodyError::Incomplete);
+        }
+        let Some(no_crlf) = line.strip_suffix("\r\n") else {
+            return Err(BodyError::BadRequest);
+        };
+        let size_part = no_crlf.split_once(';').map(|(s, _)| s).unwrap_or(no_crlf).trim();
+        if size_part.is_empty() || !size_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(BodyError::BadRequest);
+        }
+        let chunk_size = u64::from_str_radix(size_part, 16).map_err(|_| BodyError::BadRequest)?;
+        if chunk_size == 0 {
+            for _ in 0..=MAX_TRAILER_LINES {
+                let Some(tline) = read_line_limited(r, MAX_HEADER_LINE_LEN)? else {
+                    return Err(BodyError::Incomplete);
+                };
+                if !tline.ends_with('\n') {
+                    return Err(BodyError::Incomplete);
+                }
+                let Some(t_no_crlf) = tline.strip_suffix("\r\n") else {
+                    return Err(BodyError::BadRequest);
+                };
+                if t_no_crlf.is_empty() {
+                    return Ok(total);
+                }
+            }
+            return Err(BodyError::BadRequest);
+        }
+        let next_total = total.checked_add(chunk_size).ok_or(BodyError::PayloadTooLarge)?;
+        if max_bytes.is_some_and(|m| next_total > m) {
+            return Err(BodyError::PayloadTooLarge);
+        }
+        let mut left = chunk_size;
+        while left > 0 {
+            let cap = (left as usize).min(buf.len());
+            match r.read(&mut buf[..cap]) {
+                Ok(0) => return Err(BodyError::Incomplete),
+                Ok(n) => {
+                    w.write_all(&buf[..n]).map_err(|_| BodyError::Io)?;
+                    left -= n as u64;
+                    total += n as u64;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(BodyError::Io),
+            }
+        }
+        let mut crlf = [0u8; 2];
+        read_exact_checked(r, &mut crlf)?;
+        if crlf != *b"\r\n" {
+            return Err(BodyError::BadRequest);
+        }
+    }
+}
+
+/// 严格按 Content-Length 读满指定字节数，若中途断连则返回 BodyError::Incomplete。
+fn read_exact_body<R: Read, W: Write>(r: &mut R, w: &mut W, len: u64, max_bytes: Option<u64>) -> Result<u64, BodyError> {
+    if max_bytes.is_some_and(|m| len > m) {
+        return Err(BodyError::PayloadTooLarge);
+    }
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut left = len;
+    while left > 0 {
+        let cap = (left as usize).min(buf.len());
+        match r.read(&mut buf[..cap]) {
+            Ok(0) => return Err(BodyError::Incomplete),
+            Ok(n) => {
+                w.write_all(&buf[..n]).map_err(|_| BodyError::Io)?;
+                left -= n as u64;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(BodyError::Io),
+        }
+    }
+    Ok(len)
+}
+
+fn read_body_to_writer<R: BufRead, W: Write>(
+    r: &mut R,
+    framing: &BodyFraming,
+    w: &mut W,
+    max_bytes: Option<u64>,
+) -> Result<u64, BodyError> {
+    match framing {
+        BodyFraming::Chunked => read_chunked_body(r, w, max_bytes),
+        BodyFraming::ContentLength(n) => read_exact_body(r, w, *n, max_bytes),
+        BodyFraming::None => Ok(0),
+    }
+}
+
+fn read_body_to_vec<R: BufRead>(r: &mut R, framing: &BodyFraming, max_bytes: usize) -> Result<Vec<u8>, BodyError> {
+    let mut out = Vec::new();
+    read_body_to_writer(r, framing, &mut out, Some(max_bytes as u64))?;
+    Ok(out)
 }
 
 fn handle(stream: TcpStream, fp: &str, sessions: &Arc<Mutex<HashMap<String, Session>>>) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
     let mut out = stream.try_clone()?;
     let mut r = BufReader::new(stream);
-    let mut line = String::new();
-    r.read_line(&mut line)?;
+    let Ok(Some(line)) = read_line_limited(&mut r, MAX_HEADER_LINE_LEN) else {
+        return Ok(());
+    };
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
-    let mut len = 0usize;
-    loop {
-        let mut h = String::new();
-        r.read_line(&mut h)?;
-        if h.trim().is_empty() {
-            break;
+    let framing = match parse_headers(&mut r) {
+        Ok(f) => f,
+        Err(code) => {
+            respond(&mut out, code, "{}");
+            return Ok(());
         }
-        if let Some(v) = h.to_lowercase().strip_prefix("content-length:") {
-            len = v.trim().parse().unwrap_or(0);
-        }
-    }
+    };
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let q: HashMap<String, String> = query.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect();
     match (method.as_str(), path) {
         (_, "/api/localsend/v2/register") | (_, "/api/localsend/v2/info") => {
-            let mut body = vec![0u8; len.min(65536)];
-            let _ = r.read_exact(&mut body);
+            let _ = read_body_to_vec(&mut r, &framing, 65536);
             respond(&mut out, 200, &me(fp).to_string());
         }
         ("POST", "/api/localsend/v2/prepare-upload") => {
-            let mut body = vec![0u8; len.min(4 * 1024 * 1024)];
-            r.read_exact(&mut body)?;
+            let body = match read_body_to_vec(&mut r, &framing, 4 * 1024 * 1024) {
+                Ok(b) => b,
+                Err(e) => {
+                    respond(&mut out, e.http_status(), "{}");
+                    return Ok(());
+                }
+            };
             let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let alias = v["info"]["alias"].as_str().unwrap_or("A device").to_string();
             let Some(files) = v["files"].as_object() else {
@@ -268,20 +495,34 @@ fn handle(stream: TcpStream, fp: &str, sessions: &Arc<Mutex<HashMap<String, Sess
                 respond(&mut out, 403, "{}");
                 return Ok(());
             };
-            let dest = unique(&base_dir(), std::path::Path::new(&name).file_name().and_then(|s| s.to_str()).unwrap_or("file"));
-            let mut f = std::fs::File::create(&dest)?;
-            let mut left = len;
-            let mut buf = vec![0u8; 256 * 1024];
-            while left > 0 {
-                let cap = left.min(buf.len());
-                let n = r.read(&mut buf[..cap])?;
-                if n == 0 {
-                    break;
-                }
-                f.write_all(&buf[..n])?;
-                left -= n;
+            if matches!(framing, BodyFraming::None) {
+                respond(&mut out, 400, "{}");
+                return Ok(());
             }
+            let dir = base_dir();
+            let seq = UPLOAD_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = dir.join(format!(".localsend-{}-{}.part", std::process::id(), seq));
+            let mut f = match std::fs::File::create(&tmp) {
+                Ok(f) => f,
+                Err(_) => {
+                    respond(&mut out, 500, "{}");
+                    return Ok(());
+                }
+            };
+            let write_res = read_body_to_writer(&mut r, &framing, &mut f, Some(MAX_UPLOAD_BYTES))
+                .and_then(|_| f.flush().map_err(|_| BodyError::Io));
             drop(f);
+            if let Err(e) = write_res {
+                let _ = std::fs::remove_file(&tmp);
+                respond(&mut out, e.http_status(), "{}");
+                return Ok(());
+            }
+            let dest = unique(&dir, std::path::Path::new(&name).file_name().and_then(|s| s.to_str()).unwrap_or("file"));
+            if std::fs::rename(&tmp, &dest).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                respond(&mut out, 500, "{}");
+                return Ok(());
+            }
             respond(&mut out, 200, "{}");
             let done = {
                 let mut g = sessions.lock().unwrap();
@@ -385,23 +626,9 @@ impl Picker {
     pub fn new() -> Picker {
         Picker { hwnd: HWND::default(), gfx: None, visible: false, files: vec![], pos: (0, 0), hits: vec![], hover: -1, devs: vec![] }
     }
+    /// 延迟到无 App 借用状态下打开设备选择器，避免在持有 &mut Picker 时二次借用 App 或触发同步 WndProc 重入。
     pub fn open(&mut self, files: Vec<String>) {
-        let a = app();
-        if !app().test {
-            a.ls.start(a.msg.0 as isize);
-        }
-        a.ls.announce_now();
-        self.files = files;
-        if self.hwnd.is_invalid() {
-            self.hwnd = win::create(ID_LSPICK, true, true, false, false, 0, 0, 10, 10);
-        }
-        self.visible = true;
-        self.refresh();
-        unsafe {
-            SetTimer(Some(self.hwnd), T_LSP, 1000, None);
-            let _ = ShowWindow(self.hwnd, SW_SHOW);
-        }
-        crate::sys::activate(hv(self.hwnd));
+        crate::post_ui(move || open_picker(files));
     }
     pub fn close(&mut self) {
         if self.visible {
@@ -412,10 +639,8 @@ impl Picker {
             win::hide(self.hwnd);
         }
     }
-    fn refresh(&mut self) {
-        let a = app();
-        let s = a.scale;
-        self.devs = a.ls.list();
+    fn prepare_refresh(&mut self, devs: Vec<Dev>, s: f32) -> Option<(i32, i32, i32, i32)> {
+        self.devs = devs;
         let m = 30.0 * s;
         let rows = self.devs.len().max(1) as f32;
         let (w, h) = ((380.0 * s + 2.0 * m) as i32, ((70.0 + rows * 52.0 + 16.0) * s + 2.0 * m) as i32);
@@ -423,14 +648,12 @@ impl Picker {
             self.gfx = Gfx::new(w, h);
             let scr = screen_rect();
             self.pos = (scr.left + ((scr.right - scr.left) - w) / 2, scr.top + ((scr.bottom - scr.top) - h) / 2);
-            win::set_pos(self.hwnd, self.pos.0, self.pos.1, w, h, Some(HWND_TOPMOST), SWP_NOACTIVATE);
+            Some((self.pos.0, self.pos.1, w, h))
+        } else {
+            None
         }
-        self.draw();
     }
-    fn draw(&mut self) {
-        let a = app();
-        let s = a.scale;
-        let dark = a.cfg.s.dark;
+    fn draw_with(&mut self, s: f32, dark: bool) {
         let Some(mut g) = self.gfx.take() else { return };
         g.clear(0);
         let m = 30.0 * s;
@@ -464,45 +687,190 @@ impl Picker {
     }
 }
 
+pub fn open_picker(files: Vec<String>) {
+    let need_create = crate::with_app(|a| {
+        if !a.test {
+            a.ls.start(a.msg.0 as isize);
+        }
+        a.ls.announce_now();
+        a.lspick.files = files;
+        a.lspick.hwnd.is_invalid()
+    });
+    if need_create {
+        let created = win::create(ID_LSPICK, true, true, false, false, 0, 0, 10, 10);
+        crate::with_app(|a| a.lspick.hwnd = created);
+    }
+    let (hwnd, move_to) = crate::with_app(|a| {
+        a.lspick.visible = true;
+        let devs = a.ls.list();
+        let scale = a.scale;
+        let mv = a.lspick.prepare_refresh(devs, scale);
+        (a.lspick.hwnd, mv)
+    });
+    if let Some((x, y, w, h)) = move_to {
+        win::set_pos(hwnd, x, y, w, h, Some(HWND_TOPMOST), SWP_NOACTIVATE);
+    }
+    crate::with_app(|a| {
+        let (scale, dark) = (a.scale, a.cfg.s.dark);
+        a.lspick.draw_with(scale, dark);
+    });
+    unsafe {
+        SetTimer(Some(hwnd), T_LSP, 1000, None);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+    crate::sys::activate(hv(hwnd));
+}
+
+fn close_picker_now() {
+    let hwnd = crate::with_app(|a| {
+        if a.lspick.visible {
+            a.lspick.visible = false;
+            Some(a.lspick.hwnd)
+        } else {
+            None
+        }
+    });
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), T_LSP);
+        }
+        win::hide(hwnd);
+    }
+}
+
 pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let p = &mut app().lspick;
     match m {
         WM_TIMER if wp.0 == T_LSP => {
-            p.refresh();
+            let (hwnd, move_to) = crate::with_app(|a| {
+                let devs = a.ls.list();
+                let scale = a.scale;
+                let mv = a.lspick.prepare_refresh(devs, scale);
+                (a.lspick.hwnd, mv)
+            });
+            if let Some((x, y, w, h)) = move_to {
+                win::set_pos(hwnd, x, y, w, h, Some(HWND_TOPMOST), SWP_NOACTIVATE);
+            }
+            crate::with_app(|a| {
+                let (scale, dark) = (a.scale, a.cfg.s.dark);
+                a.lspick.draw_with(scale, dark);
+            });
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
             let (x, y) = win::lparam_xy(lp);
-            let i = p.hits.iter().find(|h| x as f32 >= h.0 && x as f32 <= h.0 + h.2 && y as f32 >= h.1 && y as f32 <= h.1 + h.3).map(|h| h.4 as i32).unwrap_or(-1);
-            if i != p.hover {
-                p.hover = i;
-                p.draw();
-            }
+            crate::with_app(|a| {
+                let i = a
+                    .lspick
+                    .hits
+                    .iter()
+                    .find(|h| x as f32 >= h.0 && x as f32 <= h.0 + h.2 && y as f32 >= h.1 && y as f32 <= h.1 + h.3)
+                    .map(|h| h.4 as i32)
+                    .unwrap_or(-1);
+                if i != a.lspick.hover {
+                    a.lspick.hover = i;
+                    let (scale, dark) = (a.scale, a.cfg.s.dark);
+                    a.lspick.draw_with(scale, dark);
+                }
+            });
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if p.hover >= 0 {
-                if let Some(d) = p.devs.get(p.hover as usize).cloned() {
-                    let files = p.files.clone();
-                    p.close();
-                    app().ls.send(d, files);
+            let selected = crate::with_app(|a| {
+                if a.lspick.hover >= 0 {
+                    if let Some(d) = a.lspick.devs.get(a.lspick.hover as usize).cloned() {
+                        let files = a.lspick.files.clone();
+                        return Some((d, files));
+                    }
                 }
+                None
+            });
+            if let Some((d, files)) = selected {
+                close_picker_now();
+                crate::with_app(|a| a.ls.send(d, files));
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
             if wp.0 as u16 == 0x1B {
-                p.close();
+                close_picker_now();
             }
             LRESULT(0)
         }
         WM_ACTIVATE if (wp.0 & 0xFFFF) == 0 => {
-            if p.visible && GetForegroundWindow() != h {
-                p.close();
+            let should_close = crate::try_with_app(|a| a.lspick.visible).unwrap_or(false);
+            if should_close && GetForegroundWindow() != h {
+                close_picker_now();
             }
             DefWindowProcW(h, m, wp, lp)
         }
         WM_ERASEBKGND => LRESULT(1),
         _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn parse_headers_detects_chunked_and_content_length() {
+        let mut r = Cursor::new(b"Host: localhost\r\nTransfer-Encoding: Chunked\r\n\r\n");
+        assert_eq!(parse_headers(&mut r), Ok(BodyFraming::Chunked));
+
+        let mut r = Cursor::new(b"Content-Length: 42\r\n\r\n");
+        assert_eq!(parse_headers(&mut r), Ok(BodyFraming::ContentLength(42)));
+
+        let mut r = Cursor::new(b"Content-Length: abc\r\n\r\n");
+        assert_eq!(parse_headers(&mut r), Err(400));
+
+        let mut r = Cursor::new(b"Host: localhost\r\n");
+        assert_eq!(parse_headers(&mut r), Err(400));
+    }
+
+    #[test]
+    fn chunked_decoder_handles_valid_streams_extensions_and_trailers() {
+        let raw = b"5;ext=1\r\nHello\r\n6\r\n World\r\n0\r\nX-Check: ok\r\n\r\n";
+        let mut r = Cursor::new(raw);
+        let mut out = Vec::new();
+        let n = read_chunked_body(&mut r, &mut out, Some(1024)).expect("valid chunked body");
+        assert_eq!(n, 11);
+        assert_eq!(out, b"Hello World");
+    }
+
+    #[test]
+    fn chunked_decoder_rejects_truncation_missing_terminator_and_malformed() {
+        // 缺少 0\r\n\r\n 终止块（客户端断连）
+        let mut out = Vec::new();
+        assert_eq!(read_chunked_body(&mut Cursor::new(b"5\r\nHello\r\n"), &mut out, None), Err(BodyError::Incomplete));
+
+        // 0 块后缺少最终 \r\n
+        out.clear();
+        assert_eq!(read_chunked_body(&mut Cursor::new(b"5\r\nHello\r\n0\r\n"), &mut out, None), Err(BodyError::Incomplete));
+
+        // 数据块中途截断
+        out.clear();
+        assert_eq!(read_chunked_body(&mut Cursor::new(b"5\r\nHel"), &mut out, None), Err(BodyError::Incomplete));
+
+        // 块尾缺少 CRLF
+        out.clear();
+        assert_eq!(read_chunked_body(&mut Cursor::new(b"5\r\nHelloXX0\r\n\r\n"), &mut out, None), Err(BodyError::BadRequest));
+
+        // 非法十六进制块大小
+        out.clear();
+        assert_eq!(read_chunked_body(&mut Cursor::new(b"ZZ\r\n0\r\n\r\n"), &mut out, None), Err(BodyError::BadRequest));
+    }
+
+    #[test]
+    fn content_length_reader_detects_truncation_and_size_limit() {
+        let mut out = Vec::new();
+        assert_eq!(read_exact_body(&mut Cursor::new(b"abcdef"), &mut out, 6, Some(10)), Ok(6));
+        assert_eq!(out, b"abcdef");
+
+        out.clear();
+        assert_eq!(read_exact_body(&mut Cursor::new(b"abc"), &mut out, 6, Some(10)), Err(BodyError::Incomplete));
+
+        out.clear();
+        assert_eq!(read_exact_body(&mut Cursor::new(b"abcdef"), &mut out, 6, Some(5)), Err(BodyError::PayloadTooLarge));
     }
 }

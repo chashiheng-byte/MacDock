@@ -14,11 +14,78 @@ namespace MacDock
 {
     static class DockClamp
     {
-        // Screen y of the top of the reserved strip; 0 = nothing reserved.
-        internal static int Top;
-        internal static Rectangle Monitor;
+        struct ClampState
+        {
+            public bool DockActive;
+            public int DockTop;
+            public Rectangle DockMonitor;
+            public bool BarActive;
+            public int BarBottom;
+            public Rectangle BarMonitor;
+        }
+
+        const int MinClampedHeight = 120;
+        static readonly object stateLock = new object();
+        static ClampState state;
+
+        // Screen y of the top of the reserved strip; 0 = nothing reserved (kept for compatibility).
+        internal static int Top
+        {
+            get { lock (stateLock) { return state.DockActive ? state.DockTop : 0; } }
+            set { lock (stateLock) { state.DockTop = value; state.DockActive = value != 0; } }
+        }
+        internal static Rectangle Monitor
+        {
+            get { lock (stateLock) { return !state.DockMonitor.IsEmpty ? state.DockMonitor : state.BarMonitor; } }
+            set { lock (stateLock) { state.DockMonitor = value; state.BarMonitor = value; } }
+        }
         // Screen y of the bottom of the top status bar; windows whose title bar sits above it are slid down (0 = off).
-        internal static int BarBottom;
+        internal static int BarBottom
+        {
+            get { lock (stateLock) { return state.BarActive ? state.BarBottom : 0; } }
+            set { lock (stateLock) { state.BarBottom = value; state.BarActive = value != 0; } }
+        }
+
+        internal static void SetDock(int top, Rectangle monitor)
+        {
+            lock (stateLock)
+            {
+                state.DockTop = top;
+                state.DockMonitor = monitor;
+                state.DockActive = !monitor.IsEmpty;
+            }
+        }
+
+        internal static void ClearDock()
+        {
+            lock (stateLock)
+            {
+                state.DockActive = false;
+                state.DockTop = 0;
+                state.DockMonitor = Rectangle.Empty;
+            }
+        }
+
+        internal static void SetBar(int bottom, Rectangle monitor)
+        {
+            lock (stateLock)
+            {
+                state.BarBottom = bottom;
+                state.BarMonitor = monitor;
+                state.BarActive = !monitor.IsEmpty;
+            }
+        }
+
+        internal static void ClearBar()
+        {
+            lock (stateLock)
+            {
+                state.BarActive = false;
+                state.BarBottom = 0;
+                state.BarMonitor = Rectangle.Empty;
+            }
+        }
+
         static readonly List<IntPtr> lower = new List<IntPtr>();
 
         delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -45,19 +112,22 @@ namespace MacDock
         static System.Threading.Thread worker;
         internal static void Start()
         {
-            if (worker != null) return;
-            worker = new System.Threading.Thread(() =>
+            lock (stateLock)
             {
-                try
+                if (worker != null) return;
+                worker = new System.Threading.Thread(() =>
                 {
-                    timer = new Timer { Interval = 350 };
-                    timer.Tick += delegate { try { Tick(); } catch { } };
-                    timer.Start();
-                    Application.Run();
-                }
-                catch { }
-            });
-            worker.IsBackground = true; worker.Name = "DockClamp"; worker.Start();
+                    try
+                    {
+                        timer = new Timer { Interval = 350 };
+                        timer.Tick += delegate { try { Tick(); } catch { } };
+                        timer.Start();
+                        Application.Run();
+                    }
+                    catch { }
+                });
+                worker.IsBackground = true; worker.Name = "DockClamp"; worker.Start();
+            }
         }
 
         // No mid-drag clamp: moving a window while Windows is dragging it makes it jump between the two positions on every
@@ -65,10 +135,12 @@ namespace MacDock
 
         static void Tick()
         {
-            int top = Top;
-            if (top == 0 && BarBottom == 0) return;
+            ClampState snap;
+            lock (stateLock) { snap = state; }
+            bool hasDock = snap.DockActive && !snap.DockMonitor.IsEmpty;
+            bool hasBar = snap.BarActive && !snap.BarMonitor.IsEmpty;
+            if (!hasDock && !hasBar) return;
             if (Fullscreen.Exclusive()) return; // never move or resize windows while a D3D exclusive-fullscreen game owns the display
-            Rectangle mon = Monitor;
             IntPtr fg = Fullscreen.Active ? Win32.GetForegroundWindow() : IntPtr.Zero;
             var fix = new List<IntPtr>();
             lower.Clear();
@@ -82,7 +154,8 @@ namespace MacDock
                 if (!hasCaption && (st & 0x00040000) == 0) return true; // no full caption and no sizing frame: fullscreen/borderless, leave it
                 int cloaked; DwmGetWindowAttribute(h, 14, out cloaked, 4);
                 if (cloaked != 0) return true;
-                if ((ex & 0x8) != 0 && !IsZoomed(h)) return true; // topmost popups/toasts (Drive notifications etc.): never move or resize
+                bool zoomed = IsZoomed(h);
+                if ((ex & 0x8) != 0 && !zoomed) return true; // topmost popups/toasts (Drive notifications etc.): never move or resize
                 uint pid; GetWindowThreadProcessId(h, out pid);
                 if (pid == self) return true;
                 var cls = new StringBuilder(64); GetClassName(h, cls, 64);
@@ -91,15 +164,25 @@ namespace MacDock
                 Win32.RECT r;
                 if (DwmGetWindowAttribute(h, 9, out r, 16) != 0 && !GetWindowRect(h, out r)) return true; // visible frame
                 int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
-                if (!mon.Contains(cx, cy)) return true;
-                Win32.RECT wr; GetWindowRect(h, out wr); // outer rect includes the invisible resize border
-                // A non-zoomed window covering the whole monitor (borderless game, video fullscreen, browser F11) must never be moved or resized.
-                bool coversMonitor = wr.Left <= mon.Left && wr.Top <= mon.Top && wr.Right >= mon.Right && wr.Bottom >= mon.Bottom;
-                if (!IsZoomed(h) && coversMonitor) return true;
-                bool tall = IsZoomed(h) || (wr.Top <= mon.Top + 2 && wr.Bottom >= mon.Bottom - 2);
-                if (BarBottom > 0 && !IsZoomed(h) && r.Top < BarBottom && r.Bottom > BarBottom + 40) lower.Add(h);
-                if (top > 0 && r.Bottom > top + 1 && (tall || r.Top < top - 60)) fix.Add(h); // any normal window reaching into the strip (not only maximized ones)
-                else tries.Remove(h);
+                bool onDockMon = hasDock && snap.DockMonitor.Contains(cx, cy);
+                bool onBarMon = hasBar && snap.BarMonitor.Contains(cx, cy);
+                if (!onDockMon && !onBarMon) return true;
+                Win32.RECT wr;
+                if (!GetWindowRect(h, out wr)) return true; // outer rect includes the invisible resize border
+                if (onBarMon)
+                {
+                    bool coversBarMon = wr.Left <= snap.BarMonitor.Left && wr.Top <= snap.BarMonitor.Top && wr.Right >= snap.BarMonitor.Right && wr.Bottom >= snap.BarMonitor.Bottom;
+                    if (!zoomed && !coversBarMon && r.Top < snap.BarBottom && r.Bottom > snap.BarBottom + 40) lower.Add(h);
+                }
+                if (onDockMon)
+                {
+                    // A non-zoomed window covering the whole monitor (borderless game, video fullscreen, browser F11) must never be moved or resized.
+                    bool coversDockMon = wr.Left <= snap.DockMonitor.Left && wr.Top <= snap.DockMonitor.Top && wr.Right >= snap.DockMonitor.Right && wr.Bottom >= snap.DockMonitor.Bottom;
+                    if (!zoomed && coversDockMon) return true;
+                    bool tall = zoomed || (wr.Top <= snap.DockMonitor.Top + 2 && wr.Bottom >= snap.DockMonitor.Bottom - 2);
+                    if (r.Bottom > snap.DockTop + 1 && (tall || r.Top < snap.DockTop - 60)) fix.Add(h); // any normal window reaching into the strip (not only maximized ones)
+                    else tries.Remove(h);
+                }
                 return true;
             }, IntPtr.Zero);
 
@@ -113,37 +196,54 @@ namespace MacDock
             if (lower.Count > 0 && (GetAsyncKeyState(0x01) & 0x8000) == 0) // not mid-drag
                 foreach (IntPtr h in lower)
                 {
+                    bool stillSameBar;
+                    lock (stateLock) { stillSameBar = state.BarActive && state.BarBottom == snap.BarBottom && state.BarMonitor == snap.BarMonitor; }
+                    if (!stillSameBar) break;
                     Win32.RECT w, vis;
                     if (!GetWindowRect(h, out w)) continue;
                     if (DwmGetWindowAttribute(h, 9, out vis, 16) != 0) vis = w;
-                    int down = BarBottom - vis.Top;
+                    int down = snap.BarBottom - vis.Top;
                     if (down > 0) SetWindowPos(h, IntPtr.Zero, w.Left, w.Top + down, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x4000); // NOSIZE | NOZORDER | NOACTIVATE
                 }
 
             foreach (IntPtr h in fix)
             {
+                bool stillSameDock;
+                lock (stateLock) { stillSameDock = state.DockActive && state.DockTop == snap.DockTop && state.DockMonitor == snap.DockMonitor; }
+                if (!stillSameDock) break;
                 int n; tries.TryGetValue(h, out n);
                 if (n >= 4) continue; // the app keeps resizing itself back (or it is elevated): stop fighting
                 tries[h] = n + 1;
                 Win32.RECT w, vis;
                 if (!GetWindowRect(h, out w)) continue;
                 if (DwmGetWindowAttribute(h, 9, out vis, 16) != 0) vis = w;
-                int over = vis.Bottom - Top;
+                int curW = w.Right - w.Left;
+                int curH = w.Bottom - w.Top;
+                if (curW <= 0 || curH <= 0) continue;
+                int over = vis.Bottom - snap.DockTop;
                 if (over <= 0) continue;
-                if (!IsZoomed(h) && !(w.Top <= mon.Top + 2 && w.Bottom >= mon.Bottom - 2))
+                int minH = Math.Min(curH, MinClampedHeight);
+                if (!IsZoomed(h) && !(w.Top <= snap.DockMonitor.Top + 2 && w.Bottom >= snap.DockMonitor.Bottom - 2))
                 {
                     // ordinary resized/moved window: don't fight a drag; first slide it up, shrink only if it still doesn't fit
                     if ((GetAsyncKeyState(0x01) & 0x8000) != 0) { tries[h] = n; continue; }
-                    int workTop = Screen.FromRectangle(mon).WorkingArea.Top;
+                    int workTop = Screen.FromRectangle(snap.DockMonitor).WorkingArea.Top;
+                    if (hasBar && snap.BarMonitor == snap.DockMonitor && snap.BarBottom > workTop) workTop = snap.BarBottom;
                     int up = Math.Min(over, Math.Max(0, vis.Top - workTop));
                     int rest = over - up;
-                    if (rest > 0 && (w.Bottom - w.Top) < mon.Height * 2 / 3) rest = 0; // small windows/popups: slide only, never shrink (clipped bottom)
-                    SetWindowPos(h, IntPtr.Zero, w.Left, w.Top - up, w.Right - w.Left, (w.Bottom - w.Top) - rest, 0x0004 | 0x0010 | 0x4000);
+                    if (rest > 0 && curH < snap.DockMonitor.Height * 2 / 3) rest = 0; // small windows/popups: slide only, never shrink (clipped bottom)
+                    int newH = curH - rest;
+                    if (newH < minH) newH = minH;
+                    if (newH <= 0) continue;
+                    if (up == 0 && newH == curH) { tries.Remove(h); continue; }
+                    SetWindowPos(h, IntPtr.Zero, w.Left, w.Top - up, curW, newH, 0x0004 | 0x0010 | 0x4000);
                     tries.Remove(h);
                     continue;
                 }
+                int zoomedH = curH - over;
+                if (zoomedH < minH || zoomedH <= 0) continue;
                 // NOMOVE | NOZORDER | NOACTIVATE
-                SetWindowPos(h, IntPtr.Zero, 0, 0, w.Right - w.Left, (w.Bottom - w.Top) - over, 0x0002 | 0x0004 | 0x0010 | 0x4000); // 0x4000 ASYNCWINDOWPOS: a busy app can't stall the dock
+                SetWindowPos(h, IntPtr.Zero, 0, 0, curW, zoomedH, 0x0002 | 0x0004 | 0x0010 | 0x4000); // 0x4000 ASYNCWINDOWPOS: a busy app can't stall the dock
             }
         }
     }

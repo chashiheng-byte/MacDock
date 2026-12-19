@@ -591,30 +591,27 @@ namespace MacDock
                             AutomationElement fly = OpenFlyout();
                             if (fly != null)
                             {
-                                try
-                                {
-                                    IntPtr h = new IntPtr(fly.Current.NativeWindowHandle);
-                                    if (h != IntPtr.Zero) { SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x80000); SetLayeredWindowAttributes(h, 0, 0, 2); }
-                                }
-                                catch { }
+                                var cloak = new FlyoutCloak();
                                 var rawItems = new List<Tuple<string, string, Bitmap, string>>();
-                                foreach (AutomationElement b in Buttons(fly, false))
-                                {
-                                    string rawName = "";
-                                    try { rawName = b.Current.Name ?? ""; } catch { }
-                                    string title = Clean(rawName);
-                                    if (title.Length == 0) continue;
-                                    string key = Key(title);
-                                    if (!seen.Add(key)) continue;
-                                    rawItems.Add(Tuple.Create(key, title, Snapshot(b, fly), rawName));
-                                }
-                                Press(0x1B);
                                 try
                                 {
-                                    IntPtr h = new IntPtr(fly.Current.NativeWindowHandle);
-                                    if (h != IntPtr.Zero) SetLayeredWindowAttributes(h, 0, 255, 2);
+                                    cloak.Hide(fly);
+                                    foreach (AutomationElement b in Buttons(fly, false))
+                                    {
+                                        string rawName = "";
+                                        try { rawName = b.Current.Name ?? ""; } catch { }
+                                        string title = Clean(rawName);
+                                        if (title.Length == 0) continue;
+                                        string key = Key(title);
+                                        if (!seen.Add(key)) continue;
+                                        rawItems.Add(Tuple.Create(key, title, Snapshot(b, fly), rawName));
+                                    }
                                 }
-                                catch { }
+                                finally
+                                {
+                                    try { Press(0x1B); } catch { }
+                                    cloak.Restore();
+                                }
                                 foreach (var it in rawItems)
                                 {
                                     string exe = FindAppExePath(it.Item1, it.Item4);
@@ -1120,12 +1117,89 @@ namespace MacDock
         [DllImport("user32")] static extern int GetWindowLong(IntPtr h, int i);
         [DllImport("user32")] static extern int SetWindowLong(IntPtr h, int i, int v);
         [DllImport("user32")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint k, byte a, uint f);
+        [DllImport("user32")] static extern bool GetLayeredWindowAttributes(IntPtr h, out uint k, out byte a, out uint f);
+        [DllImport("user32")] static extern bool IsWindow(IntPtr h);
+
+        // Temporarily makes the overflow flyout transparent and reliably restores its alpha and WS_EX_LAYERED state.
+        sealed class FlyoutCloak
+        {
+            const int GWL_EXSTYLE = -20;
+            const int WS_EX_LAYERED = 0x80000;
+            const uint LWA_ALPHA = 2;
+
+            IntPtr hwnd;
+            bool hadLayered;
+            uint origKey;
+            byte origAlpha = 255;
+            uint origFlags = LWA_ALPHA;
+
+            public void Hide(AutomationElement fly)
+            {
+                if (fly == null) return;
+                try
+                {
+                    IntPtr h = new IntPtr(fly.Current.NativeWindowHandle);
+                    if (h == IntPtr.Zero || !IsWindow(h)) return;
+                    if (hwnd != h)
+                    {
+                        if (hwnd != IntPtr.Zero) Restore();
+                        int ex = GetWindowLong(h, GWL_EXSTYLE);
+                        hadLayered = (ex & WS_EX_LAYERED) != 0;
+                        origKey = 0;
+                        origAlpha = 255;
+                        origFlags = LWA_ALPHA;
+                        if (hadLayered)
+                        {
+                            uint k, f;
+                            byte a;
+                            if (GetLayeredWindowAttributes(h, out k, out a, out f) && a > 0 && f != 0)
+                            {
+                                origKey = k;
+                                origAlpha = a;
+                                origFlags = f;
+                            }
+                        }
+                        else
+                        {
+                            SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+                        }
+                        hwnd = h;
+                    }
+                    SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
+                }
+                catch { }
+            }
+
+            public void Restore()
+            {
+                IntPtr h = hwnd;
+                hwnd = IntPtr.Zero;
+                if (h == IntPtr.Zero) return;
+                try
+                {
+                    if (!IsWindow(h)) return;
+                    if (hadLayered)
+                    {
+                        SetLayeredWindowAttributes(h, origKey, origAlpha, origFlags);
+                    }
+                    else
+                    {
+                        SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+                        int curEx = GetWindowLong(h, GWL_EXSTYLE);
+                        if ((curEx & WS_EX_LAYERED) != 0)
+                            SetWindowLong(h, GWL_EXSTYLE, curEx & ~WS_EX_LAYERED);
+                    }
+                }
+                catch { }
+            }
+        }
 
         // Left click for apps without a window: the button is invoked through UI Automation while the flyout is
         // made fully transparent, so the app gets its tray click and the Windows flyout never shows.
         static bool InvokeHidden(TrayItem t)
         {
             bool flyout = false;
+            var cloak = new FlyoutCloak();
             try
             {
                 for (int attempt = 0; attempt < 3; attempt++)
@@ -1136,30 +1210,31 @@ namespace MacDock
                         AutomationElement fly = OpenFlyout();
                         if (fly == null) { Thread.Sleep(200); continue; }
                         flyout = true;
-                        try
-                        {
-                            IntPtr h = new IntPtr(fly.Current.NativeWindowHandle);
-                            SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x80000);
-                            SetLayeredWindowAttributes(h, 0, 0, 2);
-                        }
-                        catch { }
+                        cloak.Hide(fly);
                         button = Find(fly, t.Key);
                     }
                     if (button == null) { Thread.Sleep(200); continue; }
                     ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
                     Thread.Sleep(400);
-                    if (flyout)
+                    return true;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (flyout)
+                {
+                    try
                     {
                         // dismiss the (invisible) flyout so it doesn't keep focus and swallow the next click
                         // Esc only while the flyout itself holds the foreground; once the app's window has focus an Esc
                         // would close that window ("shows for a sec then hides").
                         for (int k = 0; k < 4 && FlyoutFocused(); k++) { Press(0x1B); Thread.Sleep(150); }
                     }
-                    return true;
+                    catch { }
                 }
-                if (flyout && FlyoutFocused()) Press(0x1B);
+                cloak.Restore();
             }
-            catch { if (flyout && FlyoutFocused()) Press(0x1B); }
             return false;
         }
 

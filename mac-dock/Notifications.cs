@@ -332,7 +332,7 @@ namespace MacDock
         const int HistorySize = 20;
 
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
-        static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPStr)] string file, out IntPtr db, int flags, IntPtr vfs);
+        static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
         static extern int sqlite3_close(IntPtr db);
         [DllImport("winsqlite3.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -356,6 +356,24 @@ namespace MacDock
 
         static bool primed;
         static DateTime lastStamp = DateTime.MinValue;
+        static int consecutiveFailures;
+        static DateTime nextRetryUtc = DateTime.MinValue;
+
+        static byte[] Utf8Bytes(string s)
+        {
+            byte[] raw = Encoding.UTF8.GetBytes(s);
+            byte[] buf = new byte[raw.Length + 1];
+            Buffer.BlockCopy(raw, 0, buf, 0, raw.Length);
+            return buf;
+        }
+
+        static void NoteFailure()
+        {
+            consecutiveFailures++;
+            int backoffSec = Math.Min(60, 1 << Math.Min(consecutiveFailures, 6));
+            nextRetryUtc = DateTime.UtcNow.AddSeconds(backoffSec);
+            lastStamp = DateTime.MinValue;
+        }
 
         // What the user dismissed here. Windows' own list may keep (or fail to clear) these, and the poll re-reads
         // its database, so dismissed notifications are filtered out locally: by id, or everything up to a "Clear" time.
@@ -418,6 +436,8 @@ namespace MacDock
             added = new List<NotificationInfo>();
             try
             {
+                if (consecutiveFailures > 0 && DateTime.UtcNow < nextRetryUtc) return history;
+
                 DateTime stamp = DateTime.MinValue;
                 foreach (string f in Files)
                 {
@@ -428,8 +448,10 @@ namespace MacDock
                 lastStamp = stamp;
 
                 List<NotificationInfo> rows = ReadDatabase();
-                if (rows == null) { lastStamp = DateTime.MinValue; return history; }
+                if (rows == null) { NoteFailure(); return history; }
 
+                consecutiveFailures = 0;
+                nextRetryUtc = DateTime.MinValue;
                 foreach (NotificationInfo n in rows)
                 {
                     if (seen.Add(n.Id) && primed) added.Add(n);
@@ -437,7 +459,7 @@ namespace MacDock
                 history = rows;
                 primed = true;
             }
-            catch (Exception ex) { Program.Log(ex); lastStamp = DateTime.MinValue; }
+            catch (Exception ex) { Program.Log(ex); NoteFailure(); }
             return history;
         }
 
@@ -472,18 +494,23 @@ namespace MacDock
             }
 
             var result = new List<NotificationInfo>();
-            IntPtr db;
-            // Read-write on our private copy so SQLite can rebuild the -shm index; the original is never touched.
-            if (sqlite3_open_v2(Path.Combine(CopyDir, "wpndatabase.db"), out db, 2 /* SQLITE_OPEN_READWRITE */, IntPtr.Zero) != 0) return null;
+            IntPtr db = IntPtr.Zero;
             try
             {
+                // Read-write on our private copy so SQLite can rebuild the -shm index; the original is never touched.
+                int rc = sqlite3_open_v2(Utf8Bytes(Path.Combine(CopyDir, "wpndatabase.db")), out db, 2 /* SQLITE_OPEN_READWRITE */, IntPtr.Zero);
+                if (rc != 0)
+                {
+                    if (consecutiveFailures == 0) Program.Log("NotificationFeed sqlite3_open_v2 failed: rc=" + rc);
+                    return null;
+                }
                 string sql = "SELECT n.Id, h.PrimaryId, n.ArrivalTime, n.Payload FROM Notification n " +
                              "JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Type = 'toast' " +
                              "ORDER BY n.ArrivalTime DESC LIMIT " + HistorySize * 3; // extra rows: some may be dismissed
-                IntPtr stmt;
-                if (sqlite3_prepare_v2(db, sql, -1, out stmt, IntPtr.Zero) != 0) return null;
+                IntPtr stmt = IntPtr.Zero;
                 try
                 {
+                    if (sqlite3_prepare_v2(db, sql, -1, out stmt, IntPtr.Zero) != 0) return null;
                     while (sqlite3_step(stmt) == 100 /* SQLITE_ROW */)
                     {
                         NotificationInfo info = Parse(
@@ -491,9 +518,9 @@ namespace MacDock
                         if (info != null && !IsDismissed(info) && result.Count < HistorySize) result.Add(info);
                     }
                 }
-                finally { sqlite3_finalize(stmt); }
+                finally { if (stmt != IntPtr.Zero) sqlite3_finalize(stmt); }
             }
-            finally { sqlite3_close(db); }
+            finally { if (db != IntPtr.Zero) sqlite3_close(db); }
             return result;
         }
 

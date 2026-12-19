@@ -26,6 +26,7 @@ namespace MacDock
         public readonly string Id, Name, Source;
         public readonly int[] Choices; // minutes
         readonly Func<List<NetRow>> fetch;
+        readonly object cacheLock = new object();
         NetCache cache;
         DateTime tried = DateTime.MinValue;
         int busy;
@@ -49,13 +50,31 @@ namespace MacDock
         {
             get
             {
-                // prices fetched for another region are not this region's prices
-                if (cache != null && cache.Region == UserRegion.Code) return cache;
-                cache = null;
-                try { if (File.Exists(FilePath)) cache = new JavaScriptSerializer().Deserialize<NetCache>(File.ReadAllText(FilePath, Encoding.UTF8)); }
-                catch (Exception e) { Program.Log("Widget " + Id + " cache: " + e.Message); }
-                if (cache != null && cache.Region != UserRegion.Code) cache = null;
-                return cache ?? (cache = new NetCache { Region = UserRegion.Code });
+                string region = UserRegion.Code;
+                lock (cacheLock)
+                {
+                    // prices fetched for another region are not this region's prices
+                    if (cache == null || cache.Region != region)
+                    {
+                        NetCache loaded = null;
+                        try
+                        {
+                            if (File.Exists(FilePath))
+                                loaded = new JavaScriptSerializer().Deserialize<NetCache>(File.ReadAllText(FilePath, Encoding.UTF8));
+                        }
+                        catch (Exception e) { Program.Log("Widget " + Id + " cache: " + e.Message); }
+                        if (loaded == null || loaded.Region != region)
+                            loaded = new NetCache { Region = region };
+                        if (loaded.Rows == null) loaded.Rows = new List<NetRow>();
+                        cache = loaded;
+                    }
+                    return new NetCache
+                    {
+                        Region = cache.Region,
+                        Updated = cache.Updated,
+                        Rows = new List<NetRow>(cache.Rows)
+                    };
+                }
             }
         }
 
@@ -72,15 +91,19 @@ namespace MacDock
                 try
                 {
                     List<NetRow> rows = fetch();
-                    if (rows.Count == 0) throw new InvalidDataException("nothing in the answer");
-                    cache = new NetCache { Rows = rows, Updated = DateTime.Now, Region = UserRegion.Code };
+                    if (rows == null || rows.Count == 0) throw new InvalidDataException("nothing in the answer");
+                    NetCache next = new NetCache { Rows = new List<NetRow>(rows), Updated = DateTime.Now, Region = UserRegion.Code };
+                    string json = new JavaScriptSerializer().Serialize(next);
+                    lock (cacheLock)
+                    {
+                        cache = next;
+                        DeskNet.WriteTextAtomic(FilePath, json);
+                    }
                     Failed = false; fails = 0;
-                    Directory.CreateDirectory(AppPaths.DataDir);
-                    File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(cache), Encoding.UTF8);
                     Program.Log("Widget " + Id + ": " + rows.Count + " values fetched");
                 }
                 catch (Exception e) { Failed = true; fails++; Program.Log("Widget " + Id + ": " + e.Message); }
-                finally { Version++; busy = 0; }
+                finally { Version++; Interlocked.Exchange(ref busy, 0); }
             });
         }
 
@@ -251,29 +274,93 @@ namespace MacDock
 
         // ---------- mutual funds ----------
 
+        static readonly object fundLock = new object();
         static List<Fund> funds;
         static string FundFile { get { return Path.Combine(AppPaths.DataDir, "desktop-funds.json"); } }
+
+        internal static void WriteTextAtomic(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            string tmp = path + ".tmp." + Guid.NewGuid().ToString("N");
+            try
+            {
+                File.WriteAllText(tmp, content, Encoding.UTF8);
+                if (File.Exists(path))
+                {
+                    try { File.Replace(tmp, path, null); }
+                    catch (IOException) { File.Copy(tmp, path, true); }
+                    catch (UnauthorizedAccessException) { File.Copy(tmp, path, true); }
+                }
+                else
+                {
+                    try { File.Move(tmp, path); }
+                    catch (IOException) { File.Copy(tmp, path, true); }
+                }
+            }
+            finally
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            }
+        }
+
+        static List<Fund> EnsureFundsLocked()
+        {
+            if (funds != null) return funds;
+            List<Fund> loaded = null;
+            try
+            {
+                if (File.Exists(FundFile))
+                    loaded = new JavaScriptSerializer().Deserialize<List<Fund>>(File.ReadAllText(FundFile, Encoding.UTF8));
+            }
+            catch (Exception e)
+            {
+                Program.Log("Funds file: " + e.Message);
+                try { File.Copy(FundFile, FundFile + ".damaged", true); } catch (Exception x) { Program.Log(x.Message); }
+            }
+            funds = loaded ?? new List<Fund>(); // empty until the person adds their own
+            return funds;
+        }
 
         public static List<Fund> FundList
         {
             get
             {
-                if (funds != null) return funds;
-                try { if (File.Exists(FundFile)) funds = new JavaScriptSerializer().Deserialize<List<Fund>>(File.ReadAllText(FundFile, Encoding.UTF8)); }
-                catch (Exception e)
-                {
-                    Program.Log("Funds file: " + e.Message);
-                    try { File.Copy(FundFile, FundFile + ".damaged", true); } catch (Exception x) { Program.Log(x.Message); }
-                }
-                return funds ?? (funds = new List<Fund>()); // empty until the person adds their own
+                lock (fundLock) return new List<Fund>(EnsureFundsLocked());
             }
         }
+
+        public static void AddFund(Fund fund)
+        {
+            if (fund == null) return;
+            lock (fundLock) EnsureFundsLocked().Add(fund);
+        }
+
+        public static void RemoveFund(Fund fund)
+        {
+            if (fund == null) return;
+            lock (fundLock) EnsureFundsLocked().Remove(fund);
+        }
+
+        public static void MutateFund(Action action)
+        {
+            if (action == null) return;
+            lock (fundLock) action();
+        }
+
         public static int FundVersion;
         public static void SaveFunds()
         {
-            FundVersion++;
-            try { Directory.CreateDirectory(AppPaths.DataDir); File.WriteAllText(FundFile, new JavaScriptSerializer().Serialize(FundList), Encoding.UTF8); }
-            catch (Exception e) { Program.Log("Funds save: " + e.Message); }
+            Interlocked.Increment(ref FundVersion);
+            lock (fundLock)
+            {
+                try
+                {
+                    string json = new JavaScriptSerializer().Serialize(EnsureFundsLocked());
+                    WriteTextAtomic(FundFile, json);
+                }
+                catch (Exception e) { Program.Log("Funds save: " + e.Message); }
+            }
         }
 
         static string Plain(string s)
@@ -283,11 +370,27 @@ namespace MacDock
             return string.Join("", words.ToArray());
         }
 
+        sealed class FundNavHit
+        {
+            public Fund Fund;
+            public string Name;
+            public string RawNav;
+            public double Nav;
+            public string NavDate;
+        }
+
         // AMFI lines: code;isin;isin;name;plan;option;nav;date. Only Direct plan, Growth option is matched.
         static List<NetRow> FetchFunds()
         {
-            var want = FundList.ToArray().Select(f => new { Fund = f, Key = Plain(f.Name) }).Where(x => x.Key.Length > 0).ToList();
-            var rows = new List<NetRow>();
+            List<KeyValuePair<Fund, string>> want;
+            lock (fundLock)
+            {
+                want = EnsureFundsLocked()
+                    .Select(f => new KeyValuePair<Fund, string>(f, Plain(f.Name)))
+                    .Where(x => x.Value.Length > 0)
+                    .ToList();
+            }
+            var hits = new List<FundNavHit>();
             using (var text = new StringReader(NetFeed.Download("https://portal.amfiindia.com/spages/NAVAll.txt")))
             {
                 string line;
@@ -296,15 +399,24 @@ namespace MacDock
                     string[] p = line.Split(';');
                     if (p.Length < 8 || p[4].IndexOf("Direct", StringComparison.OrdinalIgnoreCase) < 0 || p[5].IndexOf("Growth", StringComparison.OrdinalIgnoreCase) < 0) continue;
                     string key = Plain(p[3]); double nav;
-                    foreach (var w in want)
-                        if (w.Key == key && double.TryParse(p[6], NumberStyles.Float, Inv, out nav))
-                        {
-                            w.Fund.Live = nav; w.Fund.NavDate = p[7].Trim();
-                            rows.Add(new NetRow { Name = w.Fund.Name, Value = p[6], Sub = p[7].Trim() });
-                        }
+                    foreach (KeyValuePair<Fund, string> w in want)
+                        if (w.Value == key && double.TryParse(p[6], NumberStyles.Float, Inv, out nav))
+                            hits.Add(new FundNavHit { Fund = w.Key, Name = w.Key.Name, RawNav = p[6], Nav = nav, NavDate = p[7].Trim() });
                 }
             }
-            SaveFunds();
+            var rows = new List<NetRow>();
+            lock (fundLock)
+            {
+                List<Fund> current = EnsureFundsLocked();
+                foreach (FundNavHit h in hits)
+                {
+                    if (!current.Contains(h.Fund)) continue;
+                    h.Fund.Live = h.Nav;
+                    h.Fund.NavDate = h.NavDate;
+                    rows.Add(new NetRow { Name = h.Fund.Name, Value = h.RawNav, Sub = h.NavDate });
+                }
+                SaveFunds();
+            }
             return rows;
         }
 
@@ -313,8 +425,12 @@ namespace MacDock
         // Sums over the funds that have both numbers, so gain compares like with like.
         public static void Totals(out double invested, out double value, out double gain)
         {
-            invested = FundList.Sum(f => f.Invested); value = FundList.Sum(f => f.Value);
-            gain = FundList.Where(f => f.Invested > 0 && f.Value > 0).Sum(f => f.Value - f.Invested);
+            lock (fundLock)
+            {
+                List<Fund> list = EnsureFundsLocked();
+                invested = list.Sum(f => f.Invested); value = list.Sum(f => f.Value);
+                gain = list.Where(f => f.Invested > 0 && f.Value > 0).Sum(f => f.Value - f.Invested);
+            }
         }
     }
 
@@ -527,7 +643,7 @@ namespace MacDock
 
         static void Ask(string current, string title, Action<string> done)
         {
-            After(() => { string s = RenameBox.Show(current, title); if (s != null) { done(s.Trim()); DeskNet.SaveFunds(); } });
+            After(() => { string s = RenameBox.Show(current, title); if (s != null) { DeskNet.MutateFund(() => done(s.Trim())); DeskNet.SaveFunds(); } });
         }
 
         static double Number(string s) { double v; return double.TryParse(s.Replace(",", "").Replace("₹", ""), NumberStyles.Float, Inv, out v) && v >= 0 && v < 1e12 ? v : 0; }
@@ -548,16 +664,17 @@ namespace MacDock
             T(g, "Invested " + (invested > 0 ? DeskNet.Rupees(invested) : "-") + "    Current " + (value > 0 ? DeskNet.Rupees(value) : "-"), 15, true, Ink, 28, 50, 360, 22);
             if (invested > 0 && value > 0) T(g, (gain >= 0 ? "+" : "-") + DeskNet.Rupees(Math.Abs(gain)), 15, true, gain >= 0 ? Green : Red, 372, 50, 120, 22, StringAlignment.Far);
             float y = 80;
-            foreach (Fund item in DeskNet.FundList.Take(6))
+            List<Fund> list = DeskNet.FundList;
+            foreach (Fund item in list.Take(6))
             {
                 Fund f = item;
                 var name = new RectangleF(28, y, 372, 20);
                 T(g, f.Name, 13, false, Ink, name.X, y, name.Width, 20);
-                Hit(hits, name, () => Ask(f.Name, "Fund name (empty removes it)", s => { if (s.Length == 0) DeskNet.FundList.Remove(f); else { f.Name = s; f.Live = 0; } }));
+                Hit(hits, name, () => Ask(f.Name, "Fund name (empty removes it)", s => { if (s.Length == 0) DeskNet.RemoveFund(f); else { f.Name = s; f.Live = 0; } }));
                 var sip = new RectangleF(440, y + 1, 52, 18);
                 Fill(g, f.Sip ? Color.FromArgb(70, Blue) : Faint, sip, 6);
                 T(g, "SIP", 10, true, f.Sip ? Blue : Dim, sip.X, sip.Y, sip.Width, sip.Height, StringAlignment.Center);
-                Hit(hits, sip, () => { f.Sip = !f.Sip; DeskNet.SaveFunds(); });
+                Hit(hits, sip, () => { DeskNet.MutateFund(() => { f.Sip = !f.Sip; }); DeskNet.SaveFunds(); });
                 Cell(g, hits, new RectangleF(28, y + 23, 110, 34), "Units", f.Units > 0 ? f.Units.ToString("0.###", Inv) : "Set", () => Ask(f.Units > 0 ? f.Units.ToString(Inv) : "", "Units held", s => f.Units = Number(s)));
                 bool live = DeskNet.Funds.On && f.Live > 0;
                 Cell(g, hits, new RectangleF(144, y + 23, 110, 34), live ? "NAV " + f.NavDate : "NAV", f.Price > 0 ? f.Price.ToString("0.00##", Inv) : "Set", () => Ask(f.Nav > 0 ? f.Nav.ToString(Inv) : "", "NAV (typed by hand)", s => f.Nav = Number(s)));
@@ -567,8 +684,8 @@ namespace MacDock
                 y += 66;
             }
             NetBar(g, DeskNet.Funds, hits);
-            if (DeskNet.FundList.Count < 6)
-                Pill(g, hits, new RectangleF(372, 508, 120, 34), "Add fund", true, () => Ask("", "Fund name (Direct, Growth)", s => { if (s.Length > 0) DeskNet.FundList.Add(new Fund { Name = s, Sip = true }); }), 12);
+            if (list.Count < 6)
+                Pill(g, hits, new RectangleF(372, 508, 120, 34), "Add fund", true, () => Ask("", "Fund name (Direct, Growth)", s => { if (s.Length > 0) DeskNet.AddFund(new Fund { Name = s, Sip = true }); }), 12);
         }
 
         // ---------- Apple Music style player ----------

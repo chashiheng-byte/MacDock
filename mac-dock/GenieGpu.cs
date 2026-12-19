@@ -183,7 +183,7 @@ namespace MacDock
             try
             {
                 for (int i = 0; i < 64 * 64; i++) Marshal.WriteInt32(blank, i * 4, 0);
-                Upload(blank, 64, 64);
+                Upload(blank, 64, 64, 64 * 4);
                 picture.Dispose(); picture = null;
             }
             finally { Marshal.FreeHGlobal(blank); }
@@ -396,18 +396,35 @@ namespace MacDock
         // The last copy handed over stays on the card (one window's worth), so a flight of that same copy, such as the
         // restore after a minimize or a copy made ready beforehand, starts without uploading it again.
         object kept;
+        int keptW, keptH;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Keep(IntPtr pixels, int w, int h, object copy)
         {
-            if (compositor == null || (copy != null && ReferenceEquals(copy, kept) && picture != null)) return;
-            kept = null;
-            Upload(pixels, w, h);
-            kept = copy;
+            Keep(pixels, w, h, w * 4, copy);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Keep(IntPtr pixels, int w, int h, int stride, object copy)
+        {
+            if (compositor == null || (copy != null && ReferenceEquals(copy, kept) && picture != null && keptW == w && keptH == h)) return;
+            kept = null; keptW = 0; keptH = 0;
+            Upload(pixels, w, h, stride);
+            kept = copy; keptW = w; keptH = h;
         }
 
         void Upload(IntPtr pixels, int w, int h)
         {
+            Upload(pixels, w, h, w * 4);
+        }
+
+        void Upload(IntPtr pixels, int w, int h, int stride)
+        {
+            if (pixels == IntPtr.Zero || w <= 0 || h <= 0) throw new ArgumentOutOfRangeException("w");
+            int rowBytes = checked(w * 4);
+            if (stride == 0) stride = rowBytes;
+            if (Math.Abs((long)stride) < rowBytes) throw new ArgumentOutOfRangeException("stride");
+
             if (picture != null) { picture.Dispose(); picture = null; }
             picture = graphics.CreateDrawingSurface2(new Windows.Graphics.SizeInt32 { Width = w, Height = h }, DirectXPixelFormat.B8G8R8A8UIntNormalized, DirectXAlphaMode.Premultiplied);
             var draw = (ICompositionDrawingSurfaceInterop)(object)picture;
@@ -416,13 +433,31 @@ namespace MacDock
             Offset at; // the surface is a region of a larger texture
             int hr = draw.BeginDraw(IntPtr.Zero, ref texture2D, out texture, out at);
             if (hr < 0) throw new COMException("BeginDraw", hr);
+            IntPtr staging = IntPtr.Zero;
             try
             {
+                IntPtr uploadPtr = pixels;
+                int uploadPitch = stride;
+                if (stride < 0)
+                {
+                    staging = Marshal.AllocHGlobal((IntPtr)((long)rowBytes * h));
+                    byte[] row = new byte[rowBytes];
+                    long srcBase = pixels.ToInt64();
+                    long dstBase = staging.ToInt64();
+                    for (int y = 0; y < h; y++)
+                    {
+                        Marshal.Copy(new IntPtr(srcBase + (long)y * stride), row, 0, rowBytes);
+                        Marshal.Copy(row, 0, new IntPtr(dstBase + (long)y * rowBytes), rowBytes);
+                    }
+                    uploadPtr = staging;
+                    uploadPitch = rowBytes;
+                }
                 var box = new Box { Left = at.X, Top = at.Y, Right = at.X + w, Bottom = at.Y + h, Back = 1 };
-                upload(context, texture, 0, ref box, pixels, w * 4, 0);
+                upload(context, texture, 0, ref box, uploadPtr, uploadPitch, 0);
             }
             finally
             {
+                if (staging != IntPtr.Zero) Marshal.FreeHGlobal(staging);
                 Marshal.Release(texture);
                 hr = draw.EndDraw();
             }
@@ -433,20 +468,33 @@ namespace MacDock
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Still(IntPtr pixels, object copy, Rectangle bounds, Rectangle at, IntPtr under)
         {
+            int srcW = at.Width, srcH = at.Height;
+            Bitmap bmp = copy as Bitmap;
+            if (bmp != null) { srcW = bmp.Width; srcH = bmp.Height; }
+            Still(pixels, srcW, srcH, srcW * 4, copy, bounds, at, under);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void Still(IntPtr pixels, int srcW, int srcH, int stride, object copy, Rectangle bounds, Rectangle at, IntPtr under)
+        {
+            if (srcW <= 0 || srcH <= 0 || at.Width <= 0 || at.Height <= 0) throw new ArgumentOutOfRangeException("at");
             if (bounds != screen)
             {
                 screen = bounds;
                 SetWindowPos(window.Handle, IntPtr.Zero, screen.Left, screen.Top, screen.Width, screen.Height, 0x0010 | 0x0004);
             }
             flight++;
-            Keep(pixels, at.Width, at.Height, copy);
+            Keep(pixels, srcW, srcH, stride, copy);
             used = 1;
             Grow(used);
             for (int i = 0; i < strips.Count; i++) strips[i].Visual.IsVisible = i < used;
             Strip s = strips[0];
             s.Visual.TransformMatrix = Matrix4x4.Identity;
+            s.Brush.Stretch = CompositionStretch.None;
             s.Brush.Surface = picture;
-            s.Brush.TransformMatrix = Matrix3x2.Identity;
+            s.Brush.TransformMatrix = (srcW == at.Width && srcH == at.Height)
+                ? Matrix3x2.Identity
+                : Matrix3x2.CreateScale(at.Width / (float)srcW, at.Height / (float)srcH);
             s.Visual.Size = new Vector2(at.Width, at.Height);
             s.Visual.Offset = new Vector3(at.Left - screen.Left, at.Top - screen.Top, 0);
             s.Visual.Scale = Vector3.One;
@@ -528,7 +576,7 @@ namespace MacDock
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void ReleasePicture()
         {
-            kept = null;
+            kept = null; keptW = 0; keptH = 0;
             if (picture != null)
             {
                 try { ((IDisposable)picture).Dispose(); } catch { }

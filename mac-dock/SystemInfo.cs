@@ -262,36 +262,58 @@ namespace MacDock
 
         static void Loop()
         {
-            while (true)
+            int failures = 0;
+            try
             {
-                List<NotificationInfo> added;
-                List<NotificationInfo> all = NotificationFeed.Poll(out added);
-                MediaInfo media = MediaFeed.Poll();
-                foreach (NotificationInfo n in added) ShellNotices.NoteToast(n.App, n.AppId);
-
-                // Only wake the UI thread when something actually changed.
-                List<NotificationInfo> shown = History.Where(x => x.Id >= 0).ToList();
-                bool changed = added.Count > 0
-                    || all.Count != shown.Count
-                    || (all.Count > 0 && shown.Count > 0 && all[0].Id != shown[0].Id)
-                    || (media == null) != (Media == null)
-                    || (media != null && Media != null && (media.Title != Media.Title || media.Playing != Media.Playing || media.Art != Media.Art));
-
-                if (ui != null && changed)
+                while (true)
                 {
-                    ui.Post(_ =>
+                    try
                     {
-                        History = ShellNotices.Merge(PhoneLink.Merge(all.Where(x => !NotificationFeed.IsDismissed(x)))); // a poll in flight may predate a dismissal
-                        Media = media;
-                        foreach (NotificationInfo n in added)
+                        List<NotificationInfo> added;
+                        List<NotificationInfo> all = NotificationFeed.Poll(out added);
+                        MediaInfo media = MediaFeed.Poll();
+                        foreach (NotificationInfo n in added) ShellNotices.NoteToast(n.App, n.AppId);
+
+                        // Only wake the UI thread when something actually changed.
+                        List<NotificationInfo> currentHistory = History;
+                        List<NotificationInfo> shown = currentHistory == null ? new List<NotificationInfo>() : currentHistory.Where(x => x.Id >= 0).ToList();
+                        MediaInfo currentMedia = Media;
+                        bool changed = added.Count > 0
+                            || all.Count != shown.Count
+                            || (all.Count > 0 && shown.Count > 0 && all[0].Id != shown[0].Id)
+                            || (media == null) != (currentMedia == null)
+                            || (media != null && currentMedia != null && (media.Title != currentMedia.Title || media.Playing != currentMedia.Playing || media.Art != currentMedia.Art));
+
+                        if (ui != null && changed)
                         {
-                            Unread++;
-                            if (Arrived != null) Arrived(n);
+                            ui.Post(_ =>
+                            {
+                                History = ShellNotices.Merge(PhoneLink.Merge(all.Where(x => !NotificationFeed.IsDismissed(x)))); // a poll in flight may predate a dismissal
+                                Media = media;
+                                foreach (NotificationInfo n in added)
+                                {
+                                    Unread++;
+                                    if (Arrived != null) Arrived(n);
+                                }
+                                if (Changed != null) Changed();
+                            }, null);
                         }
-                        if (Changed != null) Changed();
-                    }, null);
+                        failures = 0;
+                    }
+                    catch (ThreadAbortException) { return; }
+                    catch (Exception ex)
+                    {
+                        failures++;
+                        try { Program.Log("Feed.Loop: " + ex); } catch { }
+                    }
+                    int delay = failures == 0 ? 700 : Math.Min(30000, 700 * (1 << Math.Min(failures, 5)));
+                    Thread.Sleep(delay); // each poll only compares file timestamps unless something changed
                 }
-                Thread.Sleep(700); // each poll only compares file timestamps unless something changed
+            }
+            catch (ThreadAbortException) { }
+            catch (Exception ex)
+            {
+                try { Program.Log("Feed.Loop fatal: " + ex); } catch { }
             }
         }
     }

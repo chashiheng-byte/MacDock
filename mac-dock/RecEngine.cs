@@ -66,9 +66,13 @@ namespace MacDock
         readonly RecOptions o;
         readonly Stopwatch clock = new Stopwatch(); // active recording time: stopped while paused
         readonly object gpu = new object();
+        readonly object audioLock = new object();
+        readonly object eventLock = new object();
         readonly AutoResetEvent arrived = new AutoResetEvent(false);
-        readonly ManualResetEvent finished = new ManualResetEvent(false);
-        volatile bool stopping, paused;
+        ManualResetEvent finished;
+        int waiters;
+        bool arrivedDisposed, isFinished;
+        volatile bool stopping, encodeStopping, userStopped, released, paused;
         IntPtr device, context, latest;
         CreateTexture2D createTexture; CreateView createView; ClearView clear; CopyRegion copyRegion; CopyResource copy;
         IDirect3DDevice winrtDevice;
@@ -99,8 +103,69 @@ namespace MacDock
             t.Start();
         }
 
-        public void Stop() { stopping = true; lock (clock) clock.Stop(); arrived.Set(); }
-        public bool Wait(int ms) { return finished.WaitOne(ms); }
+        public void Stop() { userStopped = true; stopping = true; lock (clock) clock.Stop(); SignalArrived(); }
+
+        void SignalArrived()
+        {
+            lock (eventLock)
+            {
+                if (!arrivedDisposed) arrived.Set();
+            }
+        }
+
+        bool WaitArrived(int ms)
+        {
+            AutoResetEvent ev;
+            lock (eventLock)
+            {
+                if (arrivedDisposed) return false;
+                ev = arrived;
+            }
+            try { return ev.WaitOne(ms); }
+            catch (ObjectDisposedException) { return false; }
+        }
+
+        public bool Wait(int ms)
+        {
+            ManualResetEvent ev;
+            lock (eventLock)
+            {
+                if (isFinished) return true;
+                if (finished == null) finished = new ManualResetEvent(false);
+                ev = finished;
+                waiters++;
+            }
+            try { return ev.WaitOne(ms); }
+            finally
+            {
+                lock (eventLock)
+                {
+                    waiters--;
+                    if (isFinished && waiters == 0 && finished != null)
+                    {
+                        finished.Dispose();
+                        finished = null;
+                    }
+                }
+            }
+        }
+
+        void CompleteFinished()
+        {
+            lock (eventLock)
+            {
+                isFinished = true;
+                if (finished != null)
+                {
+                    finished.Set();
+                    if (waiters == 0)
+                    {
+                        finished.Dispose();
+                        finished = null;
+                    }
+                }
+            }
+        }
 
         public void Pause(bool on)
         {
@@ -136,12 +201,14 @@ namespace MacDock
                     Warning = mixer.Warning;
                     if (!mixer.Any) { mixer.Dispose(); mixer = null; }
                 }
-                if (!arrived.WaitOne(3000) && !haveFrame) throw new InvalidOperationException("Windows sent no picture of that screen or window");
+                if (!WaitArrived(3000) && !haveFrame) throw new InvalidOperationException("Windows sent no picture of that screen or window");
                 try { Encode(true); }
                 catch (Exception e)
                 {
-                    if (videoCount > 30) throw;
+                    if (videoCount > 30 || userStopped) throw;
                     Program.Log("Recorder: hardware encoder failed, using software: " + e.Message);
+                    stopping = false;
+                    encodeStopping = false;
                     lock (clock) { clock.Reset(); started = false; }
                     lastSent = false;
                     videoCount = 0; audioFrames = 0; due = TimeSpan.Zero; lastVideo = TimeSpan.FromSeconds(-1);
@@ -158,10 +225,11 @@ namespace MacDock
             finally
             {
                 stopping = true;
+                encodeStopping = true;
                 try { Release(); } catch (Exception e) { Program.Log("Recorder cleanup: " + e.Message); }
                 if (timer) timeEndPeriod(1);
                 if (error != null) try { var f = new FileInfo(o.Path); if (f.Exists && (videoCount == 0 || f.Length == 0)) f.Delete(); } catch { }
-                finished.Set();
+                CompleteFinished();
                 var d = Done; if (d != null) d(error);
             }
         }
@@ -180,10 +248,10 @@ namespace MacDock
                 try
                 {
                     e.StartCapture();
-                    if (e.arrived.WaitOne(1500)) result = e.Grab();
+                    if (e.WaitArrived(1500)) result = e.Grab();
                 }
                 catch (Exception ex) { Program.Log("Still capture: " + ex.Message); }
-                finally { e.stopping = true; try { e.Release(); } catch (Exception ex) { Program.Log("Window screenshot cleanup: " + ex.Message); } }
+                finally { e.stopping = true; try { e.Release(); } catch (Exception ex) { Program.Log("Window screenshot cleanup: " + ex.Message); } e.CompleteFinished(); }
             }) { IsBackground = true, Name = "window shot" };
             t.SetApartmentState(ApartmentState.MTA);
             t.Start();
@@ -195,13 +263,17 @@ namespace MacDock
             IDirect3DSurface surface;
             lock (gpu)
             {
+                if (released || latest == IntPtr.Zero) return null;
                 Guid surfaceIid = new Guid("cafcb56c-6ac3-4889-bf47-9e23bbd260ec"); // IDXGISurface
                 IntPtr dxgi, inspectable;
                 Check(Marshal.QueryInterface(latest, ref surfaceIid, out dxgi), "Surface");
-                int hr = CreateDirect3D11SurfaceFromDXGISurface(dxgi, out inspectable);
-                Marshal.Release(dxgi);
-                Check(hr, "Surface");
-                surface = (IDirect3DSurface)Wrap(inspectable);
+                try
+                {
+                    int hr = CreateDirect3D11SurfaceFromDXGISurface(dxgi, out inspectable);
+                    Check(hr, "Surface");
+                    surface = (IDirect3DSurface)Wrap(inspectable);
+                }
+                finally { Marshal.Release(dxgi); }
             }
             using (surface)
             using (var soft = WinRt.Wait(Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromSurfaceAsync(surface), 2000))
@@ -227,7 +299,8 @@ namespace MacDock
             int level;
             Check(D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context), "Direct3D");
             var mt = (ID3DMultithread)Marshal.GetObjectForIUnknown(context);
-            mt.SetMultithreadProtected(1);
+            try { mt.SetMultithreadProtected(1); }
+            finally { if (Marshal.IsComObject(mt)) Marshal.ReleaseComObject(mt); }
             createTexture = Method<CreateTexture2D>(device, 5);
             createView = Method<CreateView>(device, 9);
             copyRegion = Method<CopyRegion>(context, 46);
@@ -237,8 +310,8 @@ namespace MacDock
             Guid dxgiIid = new Guid("54ec77fa-1377-44e6-8c32-88fd5f44c84c"); // IDXGIDevice
             IntPtr dxgi, inspectable;
             Check(Marshal.QueryInterface(device, ref dxgiIid, out dxgi), "DXGI device");
-            Check(CreateDirect3D11DeviceFromDXGIDevice(dxgi, out inspectable), "WinRT device");
-            Marshal.Release(dxgi);
+            try { Check(CreateDirect3D11DeviceFromDXGIDevice(dxgi, out inspectable), "WinRT device"); }
+            finally { Marshal.Release(dxgi); }
             winrtDevice = (IDirect3DDevice)Wrap(inspectable);
 
             var factory = (IGraphicsCaptureItemInterop)(object)WindowsRuntimeMarshal.GetActivationFactory(typeof(GraphicsCaptureItem));
@@ -265,7 +338,7 @@ namespace MacDock
 
             pool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, poolSize);
             pool.FrameArrived += OnFrame;
-            item.Closed += (s, e) => Stop(); // the recorded window was closed or the monitor removed
+            item.Closed += OnItemClosed; // the recorded window was closed or the monitor removed
             session = pool.CreateCaptureSession(item);
             try { Cursor(); } catch (Exception e) { Program.Log("Recorder cursor option: " + e.Message); }
             try { Borderless(); } catch { }
@@ -293,13 +366,15 @@ namespace MacDock
             Marshal.Release(view);
         }
 
+        void OnItemClosed(GraphicsCaptureItem sender, object args) { Stop(); }
+
         void OnFrame(Direct3D11CaptureFramePool sender, object args)
         {
             try
             {
                 lock (gpu)
                 {
-                    if (stopping || latest == IntPtr.Zero) return;
+                    if (released || stopping || latest == IntPtr.Zero || context == IntPtr.Zero || winrtDevice == null) return;
                     Windows.Graphics.SizeInt32 size;
                     using (Direct3D11CaptureFrame frame = sender.TryGetNextFrame())
                     {
@@ -322,13 +397,14 @@ namespace MacDock
                         sender.Recreate(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, size);
                     }
                 }
-                arrived.Set();
+                SignalArrived();
             }
-            catch (Exception e) { if (!stopping) { Program.Log("Recorder frame: " + e.Message); Stop(); } }
+            catch (Exception e) { if (!stopping && !released) { Program.Log("Recorder frame: " + e.Message); Stop(); } }
         }
 
         void Encode(bool hardware)
         {
+            encodeStopping = false;
             int outW = width, outH = height;
             double k = Math.Min(1.0, Math.Min(4096.0 / outW, 2304.0 / outH)); // H.264 limit
             outW = (int)(outW * k) & ~1; outH = (int)(outH * k) & ~1;
@@ -345,24 +421,45 @@ namespace MacDock
                 : new MediaStreamSource(video, new AudioStreamDescriptor(AudioEncodingProperties.CreatePcm(RecMixer.Rate, 2, 16)));
             source.BufferTime = TimeSpan.Zero;
             source.CanSeek = false;
-            source.Starting += (s, e) => e.Request.SetActualStartPosition(TimeSpan.Zero);
+            TypedEventHandler<MediaStreamSource, MediaStreamSourceStartingEventArgs> onStarting = (s, e) => e.Request.SetActualStartPosition(TimeSpan.Zero);
+            source.Starting += onStarting;
 
             var videoQueue = new BlockingCollection<Action>();
             var audioQueue = new BlockingCollection<Action>();
-            Worker(videoQueue); Worker(audioQueue);
-            source.SampleRequested += (s, e) =>
+            Thread videoWorker = Worker(videoQueue);
+            Thread audioWorker = Worker(audioQueue);
+            Exception sampleError = null;
+            TypedEventHandler<MediaStreamSource, MediaStreamSourceSampleRequestedEventArgs> onSample = (s, e) =>
             {
                 MediaStreamSourceSampleRequest request = e.Request;
                 var deferral = request.GetDeferral();
                 bool isVideo = request.StreamDescriptor is VideoStreamDescriptor;
                 Action serve = () =>
                 {
-                    try { if (isVideo) VideoSample(request); else AudioSample(request); }
-                    catch (Exception ex) { Program.Log("Recorder sample: " + ex.Message); Stop(); }
-                    finally { deferral.Complete(); }
+                    try
+                    {
+                        if (!encodeStopping && !released)
+                        {
+                            if (isVideo) VideoSample(request); else AudioSample(request);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.Log("Recorder sample: " + ex.Message);
+                        Interlocked.CompareExchange(ref sampleError, ex, null);
+                        encodeStopping = true;
+                        SignalArrived();
+                    }
+                    finally { try { deferral.Complete(); } catch { } }
                 };
-                try { (isVideo ? videoQueue : audioQueue).Add(serve); } catch { deferral.Complete(); }
+                try
+                {
+                    if (encodeStopping || released) deferral.Complete();
+                    else (isVideo ? videoQueue : audioQueue).Add(serve);
+                }
+                catch { try { deferral.Complete(); } catch { } }
             };
+            source.SampleRequested += onSample;
 
             try
             {
@@ -373,26 +470,65 @@ namespace MacDock
                     var transcoder = new MediaTranscoder { HardwareAccelerationEnabled = hardware };
                     PrepareTranscodeResult prepared = WinRt.Wait(transcoder.PrepareMediaStreamSourceTranscodeAsync(source, stream, profile), 10000);
                     if (!prepared.CanTranscode) throw new InvalidOperationException("The video encoder refused: " + prepared.FailureReason);
-                    var work = prepared.TranscodeAsync();
-                    DateTime stopAt = DateTime.MaxValue, startBy = DateTime.UtcNow.AddSeconds(8);
-                    while (work.Status == AsyncStatus.Started)
+                    IAsyncActionWithProgress<double> work = prepared.TranscodeAsync();
+                    try
                     {
-                        Thread.Sleep(100);
-                        if (videoCount == 0 && !stopping && DateTime.UtcNow > startBy) throw new TimeoutException("The video encoder asked for no frames");
-                        if (!stopping) continue;
-                        if (stopAt == DateTime.MaxValue) stopAt = DateTime.UtcNow.AddSeconds(30);
-                        if (DateTime.UtcNow > stopAt) throw new TimeoutException("The video encoder didn't finish the file");
+                        DateTime stopAt = DateTime.MaxValue, startBy = DateTime.UtcNow.AddSeconds(8);
+                        while (work.Status == AsyncStatus.Started)
+                        {
+                            Thread.Sleep(100);
+                            if (videoCount == 0 && !stopping && !encodeStopping && DateTime.UtcNow > startBy) throw new TimeoutException("The video encoder asked for no frames");
+                            if (!stopping && !encodeStopping) continue;
+                            if (stopAt == DateTime.MaxValue) stopAt = DateTime.UtcNow.AddSeconds(30);
+                            if (DateTime.UtcNow > stopAt) throw new TimeoutException("The video encoder didn't finish the file");
+                        }
+                        if (work.Status != AsyncStatus.Completed) throw new InvalidOperationException("Encoding failed: " + (work.ErrorCode == null ? work.Status.ToString() : work.ErrorCode.Message));
+                        work.GetResults();
+                        if (sampleError != null) throw sampleError;
                     }
-                    if (work.Status != AsyncStatus.Completed) throw new InvalidOperationException("Encoding failed: " + (work.ErrorCode == null ? work.Status.ToString() : work.ErrorCode.Message));
-                    work.GetResults();
+                    finally
+                    {
+                        if (work.Status == AsyncStatus.Started)
+                        {
+                            encodeStopping = true;
+                            SignalArrived();
+                            try { work.Cancel(); } catch { }
+                        }
+                    }
                 }
             }
-            finally { videoQueue.CompleteAdding(); audioQueue.CompleteAdding(); }
+            finally
+            {
+                encodeStopping = true;
+                try { source.SampleRequested -= onSample; } catch { }
+                try { source.Starting -= onStarting; } catch { }
+                SignalArrived();
+                videoQueue.CompleteAdding();
+                audioQueue.CompleteAdding();
+                bool videoJoined = JoinWorker(videoWorker);
+                bool audioJoined = JoinWorker(audioWorker);
+                if (videoJoined) videoQueue.Dispose();
+                if (audioJoined) audioQueue.Dispose();
+            }
         }
 
-        static void Worker(BlockingCollection<Action> queue)
+        bool JoinWorker(Thread t)
         {
-            new Thread(() => { foreach (Action a in queue.GetConsumingEnumerable()) a(); }) { IsBackground = true, Name = "recorder samples", Priority = ThreadPriority.AboveNormal }.Start();
+            if (t == null) return true;
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (t.IsAlive && DateTime.UtcNow < deadline)
+            {
+                SignalArrived();
+                if (t.Join(50)) return true;
+            }
+            return !t.IsAlive;
+        }
+
+        static Thread Worker(BlockingCollection<Action> queue)
+        {
+            var t = new Thread(() => { foreach (Action a in queue.GetConsumingEnumerable()) a(); }) { IsBackground = true, Name = "recorder samples", Priority = ThreadPriority.AboveNormal };
+            t.Start();
+            return t;
         }
 
         // One frame per 1/fps while the picture changes, ten per second while it doesn't.
@@ -400,17 +536,17 @@ namespace MacDock
         {
             TimeSpan step = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / o.Fps);
             TimeSpan now = TimeSpan.Zero;
-            while (!stopping)
+            while (!stopping && !encodeStopping)
             {
                 if (paused) { Thread.Sleep(20); continue; }
-                if (videoCount == 0) { if (haveFrame) break; arrived.WaitOne(10); continue; }
+                if (videoCount == 0) { if (haveFrame) break; WaitArrived(10); continue; }
                 now = Elapsed;
                 TimeSpan early = due - now;
                 if (early.TotalMilliseconds > 1) { Thread.Sleep(Math.Max(1, (int)early.TotalMilliseconds)); continue; }
                 if (fresh || now - lastVideo >= TimeSpan.FromMilliseconds(100)) break;
-                arrived.WaitOne(4);
+                WaitArrived(4);
             }
-            if (!haveFrame || (stopping && lastSent)) return; // end of stream
+            if (encodeStopping || released || !haveFrame || (stopping && lastSent)) return; // end of stream
             Begin();
             if (stopping)
             {
@@ -423,16 +559,24 @@ namespace MacDock
             IDirect3DSurface surface;
             lock (gpu)
             {
+                if (released || encodeStopping || device == IntPtr.Zero || context == IntPtr.Zero || latest == IntPtr.Zero) return;
                 IntPtr tex = NewTexture();
-                copy(context, tex, latest);
-                fresh = false;
-                Guid surfaceIid = new Guid("cafcb56c-6ac3-4889-bf47-9e23bbd260ec"); // IDXGISurface
-                IntPtr dxgi, inspectable;
-                Check(Marshal.QueryInterface(tex, ref surfaceIid, out dxgi), "Surface");
-                int hr = CreateDirect3D11SurfaceFromDXGISurface(dxgi, out inspectable);
-                Marshal.Release(dxgi); Marshal.Release(tex);
-                Check(hr, "Surface");
-                surface = (IDirect3DSurface)Wrap(inspectable);
+                try
+                {
+                    copy(context, tex, latest);
+                    fresh = false;
+                    Guid surfaceIid = new Guid("cafcb56c-6ac3-4889-bf47-9e23bbd260ec"); // IDXGISurface
+                    IntPtr dxgi, inspectable;
+                    Check(Marshal.QueryInterface(tex, ref surfaceIid, out dxgi), "Surface");
+                    try
+                    {
+                        int hr = CreateDirect3D11SurfaceFromDXGISurface(dxgi, out inspectable);
+                        Check(hr, "Surface");
+                        surface = (IDirect3DSurface)Wrap(inspectable);
+                    }
+                    finally { Marshal.Release(dxgi); }
+                }
+                finally { Marshal.Release(tex); }
             }
             MediaStreamSample sample = MediaStreamSample.CreateFromDirect3D11Surface(surface, now);
             sample.Duration = step;
@@ -455,7 +599,7 @@ namespace MacDock
                 clock.Reset();
                 if (!paused && !stopping) clock.Start();
             }
-            if (mixer != null) mixer.Flush();
+            lock (audioLock) { if (mixer != null) mixer.Flush(); }
             var s = Started; if (s != null) s();
         }
 
@@ -463,13 +607,24 @@ namespace MacDock
         void AudioSample(MediaStreamSourceSampleRequest request)
         {
             const int Frames = RecMixer.Rate / 50;
+            if (encodeStopping || released) return;
             Begin();
-            while (!stopping && (paused || Elapsed.TotalSeconds < (audioFrames + Frames) / (double)RecMixer.Rate + 0.08)) Thread.Sleep(5);
+            while (!stopping && !encodeStopping && (paused || Elapsed.TotalSeconds < (audioFrames + Frames) / (double)RecMixer.Rate + 0.08)) Thread.Sleep(5);
+            if (encodeStopping || released) return;
             if (stopping && audioFrames > 0 && audioFrames / (double)RecMixer.Rate >= Elapsed.TotalSeconds) return;
-            byte[] data = mixer.Read(Frames);
-            var writer = new DataWriter();
-            writer.WriteBytes(data);
-            MediaStreamSample sample = MediaStreamSample.CreateFromBuffer(writer.DetachBuffer(), TimeSpan.FromTicks(audioFrames * TimeSpan.TicksPerSecond / RecMixer.Rate));
+            byte[] data;
+            lock (audioLock)
+            {
+                if (released || encodeStopping || mixer == null) return;
+                data = mixer.Read(Frames);
+            }
+            IBuffer buf;
+            using (var writer = new DataWriter())
+            {
+                writer.WriteBytes(data);
+                buf = writer.DetachBuffer();
+            }
+            MediaStreamSample sample = MediaStreamSample.CreateFromBuffer(buf, TimeSpan.FromTicks(audioFrames * TimeSpan.TicksPerSecond / RecMixer.Rate));
             sample.Duration = TimeSpan.FromMilliseconds(20);
             request.Sample = sample;
             audioFrames += Frames;
@@ -477,17 +632,48 @@ namespace MacDock
 
         void Release()
         {
-            if (mixer != null) { mixer.Dispose(); mixer = null; }
-            if (pool != null) pool.FrameArrived -= OnFrame;
-            if (session != null) session.Dispose();
-            if (pool != null) pool.Dispose();
+            stopping = true;
+            encodeStopping = true;
+            released = true;
+            if (item != null) { try { item.Closed -= OnItemClosed; } catch { } }
+            if (pool != null) { try { pool.FrameArrived -= OnFrame; } catch { } }
+            if (session != null) { try { session.Dispose(); } catch { } session = null; }
+            if (pool != null) { try { pool.Dispose(); } catch { } pool = null; }
+            if (item != null)
+            {
+                try
+                {
+                    IDisposable d = (object)item as IDisposable;
+                    if (d != null) d.Dispose();
+                    else if (Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
+                }
+                catch { }
+                item = null;
+            }
+            lock (audioLock)
+            {
+                if (mixer != null) { try { mixer.Dispose(); } catch { } mixer = null; }
+            }
             lock (gpu)
             {
-                if (latest != IntPtr.Zero) Marshal.Release(latest);
-                latest = IntPtr.Zero;
-                if (context != IntPtr.Zero) Marshal.Release(context);
-                if (device != IntPtr.Zero) Marshal.Release(device);
-                context = device = IntPtr.Zero;
+                released = true;
+                if (winrtDevice != null) { try { winrtDevice.Dispose(); } catch { } winrtDevice = null; }
+                if (latest != IntPtr.Zero) { Marshal.Release(latest); latest = IntPtr.Zero; }
+                if (context != IntPtr.Zero) { Marshal.Release(context); context = IntPtr.Zero; }
+                if (device != IntPtr.Zero) { Marshal.Release(device); device = IntPtr.Zero; }
+            }
+            lock (eventLock)
+            {
+                if (!arrivedDisposed)
+                {
+                    arrivedDisposed = true;
+                    arrived.Dispose();
+                }
+                if (isFinished && waiters == 0 && finished != null)
+                {
+                    finished.Dispose();
+                    finished = null;
+                }
             }
         }
     }

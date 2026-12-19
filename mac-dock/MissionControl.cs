@@ -437,20 +437,42 @@ namespace MacDock
             if (work.Count == 0) return;
             var loader = new Thread(() =>
             {
-                foreach (Tile t in work)
+                try
                 {
-                    Bitmap cust = IconChoice.Custom(t.Target, t.Name);
-                    if (cust != null) { Bitmap ct = DockForm.Tile(cust); lock (tileIconCache) tileIconCache[t.Target] = ct; t.Icon = ct; dirty = true; continue; }
-                    bool webApp = IconChoice.Mode(t.Target, t.Name) != "pack" && Pwa.IsWebApp(t.Target, t.Name); // a web app keeps its own icon
-                    Bitmap packed = webApp ? null : IconPack.ForName(t.Name); // macOS icon, if the pack has one for this app
-                    if (packed != null) { lock (tileIconCache) tileIconCache[t.Target] = packed; t.Icon = packed; dirty = true; continue; }
+                    foreach (Tile t in work)
+                    {
+                        try
+                        {
+                            Bitmap cust = IconChoice.Custom(t.Target, t.Name);
+                            if (cust != null) { Bitmap ct = DockForm.Tile(cust); lock (tileIconCache) { tileIconCache[t.Target] = ct; iconsLoading.Remove(t.Target); } t.Icon = ct; dirty = true; continue; }
+                            bool webApp = IconChoice.Mode(t.Target, t.Name) != "pack" && Pwa.IsWebApp(t.Target, t.Name); // a web app keeps its own icon
+                            Bitmap packed = webApp ? null : IconPack.ForName(t.Name); // macOS icon, if the pack has one for this app
+                            if (packed != null) { lock (tileIconCache) { tileIconCache[t.Target] = packed; iconsLoading.Remove(t.Target); } t.Icon = packed; dirty = true; continue; }
 
-                    Bitmap raw = (webApp ? Pwa.OwnIcon(t.Target, t.Name) : null) ?? ShellIcons.Load(t.Target, 96); if (raw == null) raw = ShellIcons.Generic(t.Name, 96);
-                    if (raw == null) { lock (tileIconCache) iconsFailed.Add(t.Target); continue; }
-                    Bitmap tiled = webApp ? DockForm.Unstyled(raw) : DockForm.Tile(raw);
-                    lock (tileIconCache) tileIconCache[t.Target] = tiled;
-                    t.Icon = tiled;
-                    dirty = true;
+                            Bitmap raw = (webApp ? Pwa.OwnIcon(t.Target, t.Name) : null) ?? ShellIcons.Load(t.Target, 96); if (raw == null) raw = ShellIcons.Generic(t.Name, 96);
+                            if (raw == null) { lock (tileIconCache) { iconsFailed.Add(t.Target); iconsLoading.Remove(t.Target); } continue; }
+                            Bitmap tiled = webApp ? DockForm.Unstyled(raw) : DockForm.Tile(raw);
+                            lock (tileIconCache) { tileIconCache[t.Target] = tiled; iconsLoading.Remove(t.Target); }
+                            t.Icon = tiled;
+                            dirty = true;
+                        }
+                        catch (ThreadAbortException) { throw; }
+                        catch (Exception ex)
+                        {
+                            lock (tileIconCache) { iconsFailed.Add(t.Target); iconsLoading.Remove(t.Target); }
+                            try { Program.Log("MissionControl icon (" + t.Name + "): " + ex.Message); } catch { }
+                        }
+                    }
+                }
+                catch (ThreadAbortException) { }
+                catch (Exception ex)
+                {
+                    try { Program.Log("MissionControl icons: " + ex); } catch { }
+                }
+                finally
+                {
+                    lock (tileIconCache)
+                        foreach (Tile t in work) iconsLoading.Remove(t.Target);
                 }
             }) { IsBackground = true, Name = "MissionControl icons" };
             loader.SetApartmentState(ApartmentState.STA); loader.Priority = ThreadPriority.BelowNormal;
@@ -480,23 +502,44 @@ namespace MacDock
         {
             var t = new Thread(() =>
             {
-                List<KeyValuePair<string, string>> apps;
-                lock (AppDirectory.Names) apps = AppDirectory.Apps.ToList();
-                foreach (KeyValuePair<string, string> app in apps)
+                try
                 {
-                    if (app.Key.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    string target = ShellIcons.AppsFolderPrefix + app.Value;
-                    lock (tileIconCache) if (tileIconCache.ContainsKey(target) || iconsFailed.Contains(target) || !iconsLoading.Add(target)) continue;
-                    bool webApp = IconChoice.Mode(target, app.Key) != "pack" && Pwa.IsWebApp(target, app.Key);
-                    Bitmap custom = IconChoice.Custom(target, app.Key);
-                    if (custom != null) { lock (tileIconCache) tileIconCache[target] = DockForm.Tile(custom); continue; }
-                    Bitmap bmp = webApp ? null : IconPack.ForName(app.Key);
-                    if (bmp == null)
+                    List<KeyValuePair<string, string>> apps;
+                    lock (AppDirectory.Names) apps = AppDirectory.Apps.ToList();
+                    foreach (KeyValuePair<string, string> app in apps)
                     {
-                        Bitmap raw = (webApp ? Pwa.OwnIcon(target, app.Key) : null) ?? ShellIcons.Load(target, 96); if (raw == null) raw = ShellIcons.Generic(app.Key, 96);
-                        if (raw != null) bmp = webApp ? DockForm.Unstyled(raw) : DockForm.Tile(raw);
+                        if (app.Key.IndexOf("uninstall", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        string target = ShellIcons.AppsFolderPrefix + app.Value;
+                        lock (tileIconCache) if (tileIconCache.ContainsKey(target) || iconsFailed.Contains(target) || !iconsLoading.Add(target)) continue;
+                        try
+                        {
+                            bool webApp = IconChoice.Mode(target, app.Key) != "pack" && Pwa.IsWebApp(target, app.Key);
+                            Bitmap custom = IconChoice.Custom(target, app.Key);
+                            if (custom != null) { lock (tileIconCache) tileIconCache[target] = DockForm.Tile(custom); continue; }
+                            Bitmap bmp = webApp ? null : IconPack.ForName(app.Key);
+                            if (bmp == null)
+                            {
+                                Bitmap raw = (webApp ? Pwa.OwnIcon(target, app.Key) : null) ?? ShellIcons.Load(target, 96); if (raw == null) raw = ShellIcons.Generic(app.Key, 96);
+                                if (raw != null) bmp = webApp ? DockForm.Unstyled(raw) : DockForm.Tile(raw);
+                            }
+                            lock (tileIconCache) { if (bmp != null) tileIconCache[target] = bmp; else iconsFailed.Add(target); }
+                        }
+                        catch (ThreadAbortException) { throw; }
+                        catch (Exception ex)
+                        {
+                            lock (tileIconCache) iconsFailed.Add(target);
+                            try { Program.Log("Icon preload (" + app.Key + "): " + ex.Message); } catch { }
+                        }
+                        finally
+                        {
+                            lock (tileIconCache) iconsLoading.Remove(target);
+                        }
                     }
-                    lock (tileIconCache) { if (bmp != null) tileIconCache[target] = bmp; else iconsFailed.Add(target); }
+                }
+                catch (ThreadAbortException) { }
+                catch (Exception ex)
+                {
+                    try { Program.Log("Icon preload: " + ex); } catch { }
                 }
             }) { IsBackground = true, Name = "Icon preload" };
             t.SetApartmentState(ApartmentState.STA);

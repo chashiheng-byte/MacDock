@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -50,9 +51,13 @@ namespace MacDock
         UdpClient udp;
         volatile bool stopped;
 
+        const int MaxTextBodyBytes = 2 * 1024 * 1024;
+        const int MaxHttpResponseBytes = 4 * 1024 * 1024;
+
         class Session { public string Sender; public Dictionary<string, SFile> Files = new Dictionary<string, SFile>(); public List<string> Saved = new List<string>(); public int Done; }
-        class SFile { public string Name, Token; public long Size; }
+        class SFile { public string Name, Token; public long Size; public bool Consumed; }
         readonly Dictionary<string, Session> sessions = new Dictionary<string, Session>();
+        static readonly object fileGate = new object();
 
         public LocalSendNode(int port, string alias, string saveDir, string certPath)
         {
@@ -258,30 +263,46 @@ namespace MacDock
                 st.Flush();
                 var ms = new MemoryStream();
                 var buf = new byte[16384];
-                try { int n; while ((n = st.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n); }
+                bool tooLarge = false;
+                try
+                {
+                    int n;
+                    while ((n = st.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        if (ms.Length + n > MaxHttpResponseBytes) { tooLarge = true; break; }
+                        ms.Write(buf, 0, n);
+                    }
+                }
                 catch (IOException) { if (ms.Length == 0) throw; } // peer closed without close_notify after replying
+                if (tooLarge) throw new IOException("HTTP response too large");
                 byte[] all = ms.ToArray();
                 int he = -1;
                 for (int i = 0; i + 3 < all.Length; i++) if (all[i] == 13 && all[i + 1] == 10 && all[i + 2] == 13 && all[i + 3] == 10) { he = i; break; }
                 if (he < 0) throw new IOException("malformed HTTP response");
                 string[] lines = Encoding.ASCII.GetString(all, 0, he).Split(new[] { "\r\n" }, StringSplitOptions.None);
-                string[] sl = lines[0].Split(' ');
-                int status = sl.Length > 1 ? int.Parse(sl[1]) : 0;
+                string[] sl = lines.Length > 0 ? lines[0].Split(' ') : new string[0];
+                int status;
+                if (sl.Length < 2 || !int.TryParse(sl[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out status))
+                    throw new IOException("malformed HTTP status line");
                 bool chunked = lines.Any(l => l.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase) && l.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0);
                 byte[] payload;
-                if (!chunked) { payload = new byte[all.Length - he - 4]; Array.Copy(all, he + 4, payload, 0, payload.Length); }
+                if (!chunked)
+                {
+                    payload = new byte[all.Length - he - 4];
+                    Array.Copy(all, he + 4, payload, 0, payload.Length);
+                }
                 else
                 {
-                    var o = new MemoryStream(); int p = he + 4;
-                    while (p < all.Length)
+                    using (var rawBody = new MemoryStream(all, he + 4, all.Length - he - 4, false))
+                    using (var cs = new ChunkedStream(rawBody, MaxHttpResponseBytes))
+                    using (var o = new MemoryStream())
                     {
-                        int e = p; while (e + 1 < all.Length && !(all[e] == 13 && all[e + 1] == 10)) e++;
-                        string hex = Encoding.ASCII.GetString(all, p, e - p); int sc = hex.IndexOf(';'); if (sc >= 0) hex = hex.Substring(0, sc);
-                        int size = Convert.ToInt32(hex.Trim(), 16);
-                        if (size == 0) break;
-                        o.Write(all, e + 2, Math.Min(size, all.Length - e - 2)); p = e + 2 + size + 2;
+                        byte[] cb = new byte[8192];
+                        int cn;
+                        while ((cn = cs.Read(cb, 0, cb.Length)) > 0) o.Write(cb, 0, cn);
+                        if (!cs.Complete) throw new IOException("incomplete chunked HTTP response");
+                        payload = o.ToArray();
                     }
-                    payload = o.ToArray();
                 }
                 string text = Encoding.UTF8.GetString(payload);
                 if (status < 200 || status > 299) throw new LsHttpException(status, text);
@@ -416,6 +437,12 @@ namespace MacDock
             public byte[] Lead; public Stream Stream; public string Remote;
         }
 
+        sealed class ReqException : Exception
+        {
+            public readonly int Code;
+            public ReqException(int code, string message) : base(message) { Code = code; }
+        }
+
         void Serve(TcpClient c)
         {
             c.ReceiveTimeout = c.SendTimeout = 600000;
@@ -429,9 +456,11 @@ namespace MacDock
                 rq.Remote = remote;
                 int code = 404; string body = "{}";
                 try { Handle(rq, out code, out body); }
+                catch (ReqException rex) { Log("handle " + rex.Code + ": " + rex.Message); code = rex.Code; body = "{\"message\":\"error\"}"; }
                 catch (Exception ex) { Log("handle: " + ex.Message); code = 500; body = "{\"message\":\"error\"}"; }
                 byte[] payload = Encoding.UTF8.GetBytes(body ?? "");
-                string head = "HTTP/1.1 " + code + " " + (code == 200 ? "OK" : code == 204 ? "No Content" : "Error") + "\r\nContent-Type: application/json\r\nContent-Length: " + (code == 204 ? 0 : payload.Length) + "\r\nConnection: close\r\n\r\n";
+                string reason = code == 200 ? "OK" : code == 204 ? "No Content" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 413 ? "Payload Too Large" : "Error";
+                string head = "HTTP/1.1 " + code + " " + reason + "\r\nContent-Type: application/json\r\nContent-Length: " + (code == 204 ? 0 : payload.Length) + "\r\nConnection: close\r\n\r\n";
                 byte[] hb = Encoding.ASCII.GetBytes(head);
                 ssl.Write(hb, 0, hb.Length);
                 if (code != 204) ssl.Write(payload, 0, payload.Length);
@@ -483,18 +512,68 @@ namespace MacDock
         }
 
         // Body as a stream: bytes already read past the headers first, then the socket, limited to Content-Length (or chunked).
-        Stream BodyStream(Req rq)
+        Stream BodyStream(Req rq, long maxChunkedBytes)
         {
             string te; if (rq.Headers.TryGetValue("Transfer-Encoding", out te) && te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
-                return new ChunkedStream(new PrefixStream(rq.Lead, rq.Stream));
-            string cl; long len = 0; if (rq.Headers.TryGetValue("Content-Length", out cl)) long.TryParse(cl, out len);
+                return new ChunkedStream(new PrefixStream(rq.Lead, rq.Stream), maxChunkedBytes);
+            string cl; long len = 0;
+            if (rq.Headers.TryGetValue("Content-Length", out cl))
+            {
+                if (!long.TryParse(cl.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out len) || len < 0)
+                    throw new ReqException(400, "Invalid Content-Length");
+            }
             return new LimitStream(new PrefixStream(rq.Lead, rq.Stream), len);
+        }
+
+        static bool IsBodyComplete(Stream b)
+        {
+            var ls = b as LimitStream;
+            if (ls != null) return ls.Complete;
+            var cs = b as ChunkedStream;
+            if (cs != null) return cs.Complete;
+            return true;
         }
 
         string ReadText(Req rq)
         {
-            using (Stream b = BodyStream(rq))
-            using (var ms = new MemoryStream()) { b.CopyTo(ms); return Encoding.UTF8.GetString(ms.ToArray()); }
+            string te;
+            bool isChunked = rq.Headers.TryGetValue("Transfer-Encoding", out te) && te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!isChunked)
+            {
+                string cl;
+                if (rq.Headers.TryGetValue("Content-Length", out cl))
+                {
+                    long len;
+                    if (!long.TryParse(cl.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out len) || len < 0)
+                        throw new ReqException(400, "Invalid Content-Length");
+                    if (len > MaxTextBodyBytes)
+                        throw new ReqException(413, "Request body too large");
+                }
+            }
+            using (Stream b = BodyStream(rq, MaxTextBodyBytes))
+            using (var ms = new MemoryStream())
+            {
+                var buf = new byte[8192];
+                int n;
+                long total = 0;
+                try
+                {
+                    while ((n = b.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        total += n;
+                        if (total > MaxTextBodyBytes) throw new ReqException(413, "Request body too large");
+                        ms.Write(buf, 0, n);
+                    }
+                }
+                catch (ReqException) { throw; }
+                catch (IOException ex)
+                {
+                    if (ex.Message == "Chunked body too large") throw new ReqException(413, ex.Message);
+                    throw new ReqException(400, "Malformed or truncated request body: " + ex.Message);
+                }
+                if (!IsBodyComplete(b)) throw new ReqException(400, "Incomplete request body");
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
         }
 
         void Handle(Req rq, out int code, out string body)
@@ -552,18 +631,95 @@ namespace MacDock
             {
                 string sid, fid, tok;
                 rq.Query.TryGetValue("sessionId", out sid); rq.Query.TryGetValue("fileId", out fid); rq.Query.TryGetValue("token", out tok);
-                Session sess = null; SFile f = null;
-                lock (gate) { if (sid != null) sessions.TryGetValue(sid, out sess); }
-                if (sess == null || fid == null || !sess.Files.TryGetValue(fid, out f) || f.Token != tok) { code = 403; body = "{\"message\":\"Invalid token or IP address\"}"; return; }
-                Directory.CreateDirectory(SaveDir);
-                string dest = UniquePath(Path.Combine(SaveDir, f.Name));
-                string part = dest + ".part";
-                using (Stream b = BodyStream(rq))
-                using (FileStream fs = File.Create(part)) b.CopyTo(fs, 81920);
-                File.Move(part, dest);
+                Session sess = null;
+                string fileName = null;
+                long expectedSize = 0;
+                lock (gate)
+                {
+                    SFile f = null;
+                    if (sid != null && fid != null && !string.IsNullOrEmpty(tok)
+                        && sessions.TryGetValue(sid, out sess)
+                        && sess.Files.TryGetValue(fid, out f)
+                        && !f.Consumed
+                        && f.Token == tok)
+                    {
+                        f.Consumed = true;
+                        f.Token = null;
+                        fileName = f.Name;
+                        expectedSize = f.Size;
+                    }
+                    else
+                    {
+                        sess = null;
+                    }
+                }
+                if (sess == null) { code = 403; body = "{\"message\":\"Invalid token or IP address\"}"; return; }
+
+                string te;
+                bool isChunked = rq.Headers.TryGetValue("Transfer-Encoding", out te) && te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+                string cl;
+                bool hasCl = rq.Headers.TryGetValue("Content-Length", out cl);
+                if (!isChunked && !hasCl && expectedSize > 0)
+                {
+                    code = 400; body = "{\"message\":\"Missing Content-Length\"}"; return;
+                }
+
+                string saveDir = SaveDir;
+                Directory.CreateDirectory(saveDir);
+                string part = Path.Combine(saveDir, ".localsend-" + Guid.NewGuid().ToString("N") + ".part");
+                string dest = null;
+                try
+                {
+                    using (Stream b = BodyStream(rq, -1))
+                    {
+                        using (FileStream fs = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            var buf = new byte[81920];
+                            int n;
+                            while ((n = b.Read(buf, 0, buf.Length)) > 0) fs.Write(buf, 0, n);
+                            fs.Flush();
+                        }
+                        if (!IsBodyComplete(b)) throw new IOException("Incomplete upload body");
+                    }
+                    dest = MoveToUniquePath(part, Path.Combine(saveDir, fileName));
+                }
+                catch (ReqException rex)
+                {
+                    TryDeleteFile(part);
+                    code = rex.Code; body = "{\"message\":\"Invalid upload request\"}"; return;
+                }
+                catch (IOException ex)
+                {
+                    TryDeleteFile(part);
+                    Log("upload incomplete: " + ex.Message);
+                    code = 400; body = "{\"message\":\"Incomplete upload\"}"; return;
+                }
+                catch (Exception ex)
+                {
+                    TryDeleteFile(part);
+                    Log("upload failed: " + ex.Message);
+                    code = 500; body = "{\"message\":\"Upload failed\"}"; return;
+                }
+
                 bool all;
-                lock (gate) { sess.Saved.Add(dest); sess.Done++; all = sess.Done >= sess.Files.Count; if (all) sessions.Remove(sid); }
-                if (all && Received != null) { string[] saved = sess.Saved.ToArray(); string who = sess.Sender; ThreadPool.QueueUserWorkItem(_ => { try { Received(who, saved); } catch { } }); }
+                string[] saved = null;
+                string who = null;
+                lock (gate)
+                {
+                    sess.Saved.Add(dest);
+                    sess.Done++;
+                    all = sess.Done >= sess.Files.Count;
+                    if (all)
+                    {
+                        sessions.Remove(sid);
+                        saved = sess.Saved.ToArray();
+                        who = sess.Sender;
+                    }
+                }
+                if (all && Received != null && saved != null && saved.Length > 0)
+                {
+                    ThreadPool.QueueUserWorkItem(_ => { try { Received(who, saved); } catch { } });
+                }
                 return;
             }
 
@@ -585,11 +741,39 @@ namespace MacDock
             return n.Length == 0 ? "file" : n;
         }
 
-        static string UniquePath(string p)
+        static void TryDeleteFile(string path)
         {
-            if (!File.Exists(p)) return p;
-            string dir = Path.GetDirectoryName(p), name = Path.GetFileNameWithoutExtension(p), ext = Path.GetExtension(p);
-            for (int i = 1; ; i++) { string c = Path.Combine(dir, name + " (" + i + ")" + ext); if (!File.Exists(c)) return c; }
+            if (string.IsNullOrEmpty(path)) return;
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+
+        static string MoveToUniquePath(string partPath, string preferredPath)
+        {
+            string dir = Path.GetDirectoryName(preferredPath);
+            string name = Path.GetFileNameWithoutExtension(preferredPath);
+            string ext = Path.GetExtension(preferredPath);
+            lock (fileGate)
+            {
+                for (int i = 0; i < 100000; i++)
+                {
+                    string cand = i == 0 ? preferredPath : Path.Combine(dir, name + " (" + i + ")" + ext);
+                    if (File.Exists(cand) || Directory.Exists(cand)) continue;
+                    try
+                    {
+                        File.Move(partPath, cand);
+                        return cand;
+                    }
+                    catch (IOException ex)
+                    {
+                        int hr = ex.HResult & 0xFFFF;
+                        if (hr == 80 || hr == 183 || File.Exists(cand) || Directory.Exists(cand)) continue;
+                        throw;
+                    }
+                }
+                string fallback = Path.Combine(dir, name + "-" + Guid.NewGuid().ToString("N") + ext);
+                File.Move(partPath, fallback);
+                return fallback;
+            }
         }
 
         public static string FormatSize(long b)
@@ -624,12 +808,14 @@ namespace MacDock
         sealed class LimitStream : Stream
         {
             readonly Stream inner; long left;
-            public LimitStream(Stream inner, long len) { this.inner = inner; left = len; }
+            public bool Complete { get { return left == 0; } }
+            public LimitStream(Stream inner, long len) { this.inner = inner; left = len < 0 ? 0 : len; }
             public override int Read(byte[] buffer, int offset, int count)
             {
-                if (left <= 0) return 0;
+                if (left <= 0 || count <= 0) return 0;
                 int n = inner.Read(buffer, offset, (int)Math.Min(count, left));
-                if (n > 0) left -= n; else left = 0;
+                if (n <= 0) throw new IOException("Unexpected EOF before Content-Length");
+                left -= n;
                 return n;
             }
             public override bool CanRead { get { return true; } }
@@ -645,27 +831,83 @@ namespace MacDock
 
         sealed class ChunkedStream : Stream
         {
-            readonly Stream inner; long left; bool done;
-            public ChunkedStream(Stream inner) { this.inner = inner; }
-            string Line()
+            const int MaxLineLength = 8192;
+            const int MaxTrailerLines = 64;
+            const long MaxChunkSize = 64L * 1024 * 1024;
+
+            readonly Stream inner;
+            readonly long maxTotalBytes;
+            long left;
+            long totalRead;
+            bool done;
+
+            public bool Complete { get { return done; } }
+
+            public ChunkedStream(Stream inner, long maxTotalBytes)
             {
-                var sb = new StringBuilder(); int b;
-                while ((b = inner.ReadByte()) >= 0) { if (b == 10) break; if (b != 13) sb.Append((char)b); }
-                return sb.ToString();
+                this.inner = inner;
+                this.maxTotalBytes = maxTotalBytes;
             }
+
+            string ReadLineStrict()
+            {
+                var sb = new StringBuilder();
+                while (true)
+                {
+                    int b = inner.ReadByte();
+                    if (b < 0) throw new IOException("Unexpected EOF in chunked stream");
+                    if (b == 13)
+                    {
+                        int next = inner.ReadByte();
+                        if (next != 10) throw new IOException("Malformed CRLF in chunked stream");
+                        return sb.ToString();
+                    }
+                    if (b == 10) throw new IOException("Bare LF in chunked stream");
+                    if (sb.Length >= MaxLineLength) throw new IOException("Chunked line too long");
+                    sb.Append((char)b);
+                }
+            }
+
             public override int Read(byte[] buffer, int offset, int count)
             {
-                if (done) return 0;
-                if (left == 0)
+                if (buffer == null) throw new ArgumentNullException("buffer");
+                if (offset < 0 || count < 0 || offset > buffer.Length - count) throw new ArgumentOutOfRangeException("count");
+                if (done || count == 0) return 0;
+                while (left == 0)
                 {
-                    string l = Line();
-                    int semi = l.IndexOf(';'); if (semi >= 0) l = l.Substring(0, semi);
-                    left = l.Trim().Length == 0 ? 0 : Convert.ToInt64(l.Trim(), 16);
-                    if (left == 0) { done = true; return 0; }
+                    string l = ReadLineStrict();
+                    int semi = l.IndexOf(';');
+                    if (semi >= 0) l = l.Substring(0, semi);
+                    string hex = l.Trim();
+                    long size;
+                    if (hex.Length == 0 || hex.Length > 16
+                        || !long.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out size)
+                        || size < 0 || size > MaxChunkSize)
+                        throw new IOException("Malformed chunk size");
+                    if (size == 0)
+                    {
+                        int trailers = 0;
+                        while (true)
+                        {
+                            string tr = ReadLineStrict();
+                            if (tr.Length == 0) break;
+                            if (++trailers > MaxTrailerLines) throw new IOException("Too many chunk trailers");
+                        }
+                        done = true;
+                        return 0;
+                    }
+                    left = size;
                 }
                 int n = inner.Read(buffer, offset, (int)Math.Min(count, left));
+                if (n <= 0) throw new IOException("Unexpected EOF in chunk data");
                 left -= n;
-                if (left == 0) Line();
+                totalRead += n;
+                if (maxTotalBytes >= 0 && totalRead > maxTotalBytes) throw new IOException("Chunked body too large");
+                if (left == 0)
+                {
+                    string crlf = ReadLineStrict();
+                    if (crlf.Length != 0) throw new IOException("Missing CRLF after chunk data");
+                }
                 return n;
             }
             public override bool CanRead { get { return true; } }
@@ -876,14 +1118,33 @@ namespace MacDock
         // Sends the queued files to the chosen device (no picker).
         public static void SendPending(LsPeer peer)
         {
+            if (peer == null) return;
             string[] files;
             lock (Pending) { files = Pending.ToArray(); Pending.Clear(); }
             if (files.Length == 0) return;
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                string result = Node.SendFiles(peer, files, s => Status = s);
-                Status = result;
-                MacBox.Show(result, "LocalSend", MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);
+                try
+                {
+                    LocalSendNode n = Node;
+                    string result;
+                    if (n == null)
+                    {
+                        result = string.IsNullOrEmpty(Status) ? "LocalSend could not open a network port (ports 53317-53326 busy)" : Status;
+                    }
+                    else
+                    {
+                        result = n.SendFiles(peer, files, s => Status = s);
+                    }
+                    Status = result;
+                    MacBox.Show(result, "LocalSend", MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);
+                }
+                catch (Exception ex)
+                {
+                    string msg = "Could not send to " + (peer.Alias ?? "") + ": " + ex.Message;
+                    Status = msg;
+                    try { Program.Log("localsend send pending: " + ex); } catch { }
+                }
             });
         }
 
@@ -916,27 +1177,49 @@ namespace MacDock
 
         public static void EnsureStarted()
         {
-            ThreadPool.QueueUserWorkItem(_ => { var n = Node; if (n != null) n.Discover(false); });
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try { var n = Node; if (n != null) n.Discover(false); }
+                catch (Exception ex) { try { Program.Log("localsend discover: " + ex.Message); } catch { } }
+            });
         }
 
         // Pick files (STA dialog) and send them in the background; the result is shown in a message box.
         public static void PickAndSend(LsPeer peer)
         {
+            if (peer == null) return;
             var t = new Thread(() =>
             {
-                string[] files;
-                using (var dlg = new MacOpenDialog { Multiselect = true, Title = "Send to " + peer.Alias, CheckFileExists = true })
+                try
                 {
-                    var owner = new Form { TopMost = true, ShowInTaskbar = false, Opacity = 0, StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(-2000, -2000), Size = new System.Drawing.Size(1, 1) };
-                    owner.Show();
-                    DialogResult r = dlg.ShowDialog(owner);
-                    files = dlg.FileNames;
-                    owner.Close();
-                    if (r != DialogResult.OK || files.Length == 0) return;
+                    LocalSendNode n = Node;
+                    if (n == null)
+                    {
+                        string unavailable = string.IsNullOrEmpty(Status) ? "LocalSend could not open a network port (ports 53317-53326 busy)" : Status;
+                        Status = unavailable;
+                        MacBox.Show(unavailable, "LocalSend", MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);
+                        return;
+                    }
+                    string[] files;
+                    using (var dlg = new MacOpenDialog { Multiselect = true, Title = "Send to " + peer.Alias, CheckFileExists = true })
+                    using (var owner = new Form { TopMost = true, ShowInTaskbar = false, Opacity = 0, StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(-2000, -2000), Size = new System.Drawing.Size(1, 1) })
+                    {
+                        owner.Show();
+                        DialogResult r = dlg.ShowDialog(owner);
+                        files = dlg.FileNames;
+                        owner.Close();
+                        if (r != DialogResult.OK || files == null || files.Length == 0) return;
+                    }
+                    string result = n.SendFiles(peer, files, s => Status = s);
+                    Status = result;
+                    MacBox.Show(result, "LocalSend", MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);
                 }
-                string result = Node.SendFiles(peer, files, s => Status = s);
-                Status = result;
-                MacBox.Show(result, "LocalSend", MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, (MessageBoxOptions)0x40000);
+                catch (Exception ex)
+                {
+                    string msg = "Could not send to " + (peer.Alias ?? "") + ": " + ex.Message;
+                    Status = msg;
+                    try { Program.Log("localsend pick-send: " + ex); } catch { }
+                }
             });
             t.SetApartmentState(ApartmentState.STA);
             t.IsBackground = true;

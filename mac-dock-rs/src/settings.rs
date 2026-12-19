@@ -340,130 +340,162 @@ impl SettingsWin {
         let (ct, cb) = self.content_range;
         self.hits.iter().rev().find(|h| x >= h.0 && x <= h.0 + h.2 && y >= h.1 && y <= h.1 + h.3 && (matches!(h.4, Act::Page(_) | Act::Close) || (y >= ct && y <= cb))).map(|h| (h.4, h.0, h.1, h.2, h.3))
     }
+}
 
-    fn apply(&mut self, act: Act, x: f32, r: (f32, f32, f32, f32), finish: bool) {
-        let a = app();
-        let s = a.scale;
-        match act {
-            Act::Page(p) => self.page = p,
-            Act::Close => self.close(),
-            Act::Theme(d) => {
-                a.cfg.s.dark = d;
-                a.cfg.set_option("theme", if d { "dark" } else { "light" });
-                win::enable_dark_menus(d);
-                a.dock.apply_theme();
-                a.bar.apply_theme(d);
+fn run_add_app_dialog() {
+    if let Some(p) = pick_file("Applications\0*.exe;*.lnk\0All files\0*.*\0\0") {
+        crate::with_app(|a| {
+            a.cfg.add_pin(&p, 0);
+            a.cfg.reload();
+        });
+        crate::refresh_windows();
+        if app().set.visible {
+            app().set.draw();
+        }
+    }
+}
+
+fn apply_action(act: Act, x: f32, r: (f32, f32, f32, f32), finish: bool) {
+    if act == Act::AddApp {
+        crate::post_ui(run_add_app_dialog);
+        return;
+    }
+    let s = app().scale;
+    match act {
+        Act::Page(p) => app().set.page = p,
+        Act::Close => {
+            app().set.close();
+            return;
+        }
+        Act::Theme(d) => {
+            let a = app();
+            a.cfg.s.dark = d;
+            a.cfg.set_option("theme", if d { "dark" } else { "light" });
+            win::enable_dark_menus(d);
+            a.dock.apply_theme();
+            a.bar.apply_theme(d);
+        }
+        Act::Taskbar => {
+            let a = app();
+            a.cfg.s.hide_taskbar = !a.cfg.s.hide_taskbar;
+            a.cfg.set_option("hide-taskbar", if a.cfg.s.hide_taskbar { "on" } else { "off" });
+            if !a.test {
+                set_taskbar_visible(!a.cfg.s.hide_taskbar);
             }
-            Act::Taskbar => {
-                a.cfg.s.hide_taskbar = !a.cfg.s.hide_taskbar;
-                a.cfg.set_option("hide-taskbar", if a.cfg.s.hide_taskbar { "on" } else { "off" });
-                if !a.test {
-                    set_taskbar_visible(!a.cfg.s.hide_taskbar);
-                }
-            }
-            Act::Bar => {
-                a.cfg.s.bar_show = !a.cfg.s.bar_show;
-                a.cfg.set_option("menubar", if a.cfg.s.bar_show { "on" } else { "off" });
-                a.bar.set_visible(a.cfg.s.bar_show);
-                if !a.test {
-                    crate::reserve();
-                }
-            }
-            Act::Island => {
-                a.cfg.s.island_on = !a.cfg.s.island_on;
-                a.cfg.set_option("island", if a.cfg.s.island_on { "on" } else { "off" });
-                a.island.set_enabled(a.cfg.s.island_on);
-            }
-            Act::Gestures => {
-                a.cfg.s.gestures = !a.cfg.s.gestures;
-                a.cfg.set_option("gestures", if a.cfg.s.gestures { "on" } else { "off" });
-            }
-            Act::Motion => {
-                a.cfg.s.reduce_motion = !a.cfg.s.reduce_motion;
-                a.cfg.set_option("reduce-motion", if a.cfg.s.reduce_motion { "on" } else { "off" });
-            }
-            Act::AutoHide => {
-                a.cfg.s.auto_hide = !a.cfg.s.auto_hide;
+        }
+        Act::Bar => {
+            let a = app();
+            a.cfg.s.bar_show = !a.cfg.s.bar_show;
+            a.cfg.set_option("menubar", if a.cfg.s.bar_show { "on" } else { "off" });
+            a.bar.set_visible(a.cfg.s.bar_show);
+            if !a.test {
                 crate::reserve();
-                a.cfg.set_option("auto-hide-dock", if a.cfg.s.auto_hide { "on" } else { "off" });
-                a.dock.dirty();
             }
-            Act::Icons => {
-                a.cfg.s.icons_on = !a.cfg.s.icons_on;
-                a.cfg.set_option("icons", if a.cfg.s.icons_on { "on" } else { "off" });
+        }
+        Act::Island => {
+            let a = app();
+            a.cfg.s.island_on = !a.cfg.s.island_on;
+            a.cfg.set_option("island", if a.cfg.s.island_on { "on" } else { "off" });
+            a.island.set_enabled(a.cfg.s.island_on);
+        }
+        Act::Gestures => {
+            let a = app();
+            a.cfg.s.gestures = !a.cfg.s.gestures;
+            a.cfg.set_option("gestures", if a.cfg.s.gestures { "on" } else { "off" });
+        }
+        Act::Motion => {
+            let a = app();
+            a.cfg.s.reduce_motion = !a.cfg.s.reduce_motion;
+            a.cfg.set_option("reduce-motion", if a.cfg.s.reduce_motion { "on" } else { "off" });
+        }
+        Act::AutoHide => {
+            let a = app();
+            a.cfg.s.auto_hide = !a.cfg.s.auto_hide;
+            crate::reserve();
+            a.cfg.set_option("auto-hide-dock", if a.cfg.s.auto_hide { "on" } else { "off" });
+            a.dock.dirty();
+        }
+        Act::Icons => {
+            let a = app();
+            a.cfg.s.icons_on = !a.cfg.s.icons_on;
+            a.cfg.set_option("icons", if a.cfg.s.icons_on { "on" } else { "off" });
+            a.icons.clear();
+            crate::refresh_windows();
+        }
+        Act::Size | Act::Magnify => {
+            let a = app();
+            let (tx, tw) = (r.0 + 8.0 * s, r.2 - 16.0 * s);
+            let v = ((x - tx) / tw).clamp(0.0, 1.0);
+            if act == Act::Size {
+                a.cfg.s.size = (28.0 + v * 60.0).round() as i32;
+            } else {
+                a.cfg.s.magnify = if v < 0.04 { 1.0 } else { ((1.0 + v * 1.2) * 20.0).round() / 20.0 };
+            }
+            a.dock.relayout_all(a.scale, &a.cfg);
+            if finish {
+                a.cfg.save_size();
                 a.icons.clear();
                 crate::refresh_windows();
             }
-            Act::Size | Act::Magnify => {
-                let (tx, tw) = (r.0 + 8.0 * s, r.2 - 16.0 * s);
-                let v = ((x - tx) / tw).clamp(0.0, 1.0);
-                if act == Act::Size {
-                    a.cfg.s.size = (28.0 + v * 60.0).round() as i32;
-                } else {
-                    a.cfg.s.magnify = if v < 0.04 { 1.0 } else { ((1.0 + v * 1.2) * 20.0).round() / 20.0 };
-                }
-                a.dock.relayout_all(a.scale, &a.cfg);
-                if finish {
-                    a.cfg.save_size();
-                    a.icons.clear();
-                    crate::refresh_windows();
-                }
-            }
-            Act::AddApp => {
-                if let Some(p) = pick_file("Applications\0*.exe;*.lnk\0All files\0*.*\0\0") {
-                    a.cfg.add_pin(&p, 0);
-                    a.cfg.reload();
-                    crate::refresh_windows();
-                }
-            }
-            Act::EditPins => {
-                let p = a.cfg.path("dock.txt");
-                run_cmd("notepad.exe", &format!("\"{}\"", p.display()));
-            }
-            Act::OpenFolder => {
-                let p = a.cfg.dir.join("icons");
-                let _ = std::fs::create_dir_all(&p);
-                shell_open(&p.to_string_lossy());
-            }
-            Act::Startup => set_startup(!startup_on()),
-            Act::Tog(key, def) => {
-                let cur = a.cfg.ob(key, def);
-                a.cfg.set_ob(key, !cur);
-                option_changed(key);
-            }
-            Act::Pick(key) => {
-                let opts = pick_opts(key);
-                let cur = a.cfg.os(key, pick_default(key));
-                let i = opts.iter().position(|o| o.0 == cur).map(|i| (i + 1) % opts.len().max(1)).unwrap_or(0);
-                if let Some(o) = opts.get(i) {
-                    a.cfg.set_option(key, o.0);
-                }
-                option_changed(key);
-            }
-            Act::MoveBar(i, dir) => {
-                let mut ord = crate::topbar::bar_order(&a.cfg);
-                let j = (i as i32 + dir).clamp(0, ord.len() as i32 - 1) as usize;
-                if j != i {
-                    ord.swap(i, j);
-                    a.cfg.set_option("bar-order", &ord.join(","));
-                    option_changed("bar-order");
-                }
-            }
-            Act::Tour => a.tour.show(),
-            Act::TrayScan => crate::tray::scan(a.msg.0 as isize, a.scale),
-            Act::TraySel(i) => {
-                if let Some(t) = crate::tray::cached().get(i) {
-                    let on = crate::tray::selected(&a.cfg).contains(&t.key);
-                    crate::tray::set_selected(&mut a.cfg, &t.key, !on);
-                    a.bar.dirty();
-                }
-            }
-            Act::Link(0) => shell_open("https://github.com/gadgetcue"),
-            Act::Link(_) => shell_open("https://www.youtube.com/@GadgetCue"),
-            Act::Ext(id) => crate::ext::button(id),
         }
-        self.draw();
+        Act::AddApp => unreachable!(),
+        Act::EditPins => {
+            let p = app().cfg.path("dock.txt");
+            run_cmd("notepad.exe", &format!("\"{}\"", p.display()));
+        }
+        Act::OpenFolder => {
+            let p = app().cfg.dir.join("icons");
+            let _ = std::fs::create_dir_all(&p);
+            shell_open(&p.to_string_lossy());
+        }
+        Act::Startup => set_startup(!startup_on()),
+        Act::Tog(key, def) => {
+            let a = app();
+            let cur = a.cfg.ob(key, def);
+            a.cfg.set_ob(key, !cur);
+            option_changed(key);
+        }
+        Act::Pick(key) => {
+            let a = app();
+            let opts = pick_opts(key);
+            let cur = a.cfg.os(key, pick_default(key));
+            let i = opts.iter().position(|o| o.0 == cur).map(|i| (i + 1) % opts.len().max(1)).unwrap_or(0);
+            if let Some(o) = opts.get(i) {
+                a.cfg.set_option(key, o.0);
+            }
+            option_changed(key);
+        }
+        Act::MoveBar(i, dir) => {
+            let a = app();
+            let mut ord = crate::topbar::bar_order(&a.cfg);
+            let j = (i as i32 + dir).clamp(0, ord.len() as i32 - 1) as usize;
+            if j != i {
+                ord.swap(i, j);
+                a.cfg.set_option("bar-order", &ord.join(","));
+                option_changed("bar-order");
+            }
+        }
+        Act::Tour => app().tour.show(),
+        Act::TrayScan => {
+            let (msg, scale) = {
+                let a = app();
+                (a.msg.0 as isize, a.scale)
+            };
+            crate::tray::scan(msg, scale);
+        }
+        Act::TraySel(i) => {
+            if let Some(t) = crate::tray::cached().get(i) {
+                let a = app();
+                let on = crate::tray::selected(&a.cfg).contains(&t.key);
+                crate::tray::set_selected(&mut a.cfg, &t.key, !on);
+                a.bar.dirty();
+            }
+        }
+        Act::Link(0) => shell_open("https://github.com/gadgetcue"),
+        Act::Link(_) => shell_open("https://www.youtube.com/@GadgetCue"),
+        Act::Ext(id) => crate::ext::button(id),
     }
+    app().set.draw();
 }
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -515,22 +547,28 @@ pub fn pick_file(filter: &str) -> Option<String> {
 }
 
 // ---- tiny modal text prompt ----
-static mut PROMPT_EDIT: HWND = HWND(std::ptr::null_mut());
-static mut PROMPT_DONE: i32 = 0; // 1 ok, 2 cancel
+struct PromptState {
+    done: std::cell::Cell<i32>, // 0 running, 1 ok, 2 cancel
+}
 
 unsafe extern "system" fn prompt_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let state_ptr = GetWindowLongPtrW(h, GWLP_USERDATA) as *const PromptState;
     match m {
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
-            if id == 1 {
-                PROMPT_DONE = 1;
-            } else if id == 2 {
-                PROMPT_DONE = 2;
+            if !state_ptr.is_null() {
+                if id == 1 {
+                    (*state_ptr).done.set(1);
+                } else if id == 2 {
+                    (*state_ptr).done.set(2);
+                }
             }
             LRESULT(0)
         }
         WM_CLOSE => {
-            PROMPT_DONE = 2;
+            if !state_ptr.is_null() {
+                (*state_ptr).done.set(2);
+            }
             LRESULT(0)
         }
         _ => DefWindowProcW(h, m, wp, lp),
@@ -545,11 +583,13 @@ pub fn prompt_text(title: &str, label: &str, initial: &str) -> Option<String> {
         let cls = w!("MacDockPrompt");
         let wc = WNDCLASSW { lpfnWndProc: Some(prompt_proc), hInstance: hi.into(), lpszClassName: cls, hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as isize as *mut _), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
         RegisterClassW(&wc);
-        let s = app().scale;
+        let s = crate::ui_scale();
         let (w_, h_) = ((360.0 * s) as i32, (150.0 * s) as i32);
         let scr = screen_rect();
         let t = wide(title);
         let dlg = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, cls, pw(&t), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, scr.left + ((scr.right - scr.left) - w_) / 2, scr.top + ((scr.bottom - scr.top) - h_) / 2, w_, h_, None, None, Some(hi.into()), None).ok()?;
+        let state = PromptState { done: std::cell::Cell::new(0) };
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, &state as *const PromptState as isize);
         let font = GetStockObject(DEFAULT_GUI_FONT);
         let mk = |class: windows::core::PCWSTR, text: &str, style: u32, x: i32, y: i32, ww: i32, hh: i32, id: isize, ex: u32| {
             let t = wide(text);
@@ -562,18 +602,26 @@ pub fn prompt_text(title: &str, label: &str, initial: &str) -> Option<String> {
         let edit = mk(w!("EDIT"), initial, ES_AUTOHSCROLL as u32 | WS_TABSTOP.0, u(14.0), u(34.0), u(318.0), u(24.0), 3, 0x200);
         mk(w!("BUTTON"), "OK", BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0, u(170.0), u(74.0), u(76.0), u(26.0), 1, 0);
         mk(w!("BUTTON"), "Cancel", BS_PUSHBUTTON as u32 | WS_TABSTOP.0, u(256.0), u(74.0), u(76.0), u(26.0), 2, 0);
-        PROMPT_EDIT = edit;
-        PROMPT_DONE = 0;
         let _ = SetForegroundWindow(dlg);
         let _ = SetFocus(Some(edit));
         let mut msg = MSG::default();
-        while PROMPT_DONE == 0 && GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while state.done.get() == 0 {
+            let r = GetMessageW(&mut msg, None, 0, 0);
+            if r.0 == -1 {
+                state.done.set(2);
+                break;
+            }
+            if r.0 == 0 {
+                PostQuitMessage(msg.wParam.0 as i32);
+                state.done.set(2);
+                break;
+            }
             if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_RETURN.0 {
-                PROMPT_DONE = 1;
+                state.done.set(1);
                 break;
             }
             if msg.message == WM_KEYDOWN && msg.wParam.0 as u16 == VK_ESCAPE.0 {
-                PROMPT_DONE = 2;
+                state.done.set(2);
                 break;
             }
             if !IsDialogMessageW(dlg, &msg).as_bool() {
@@ -583,71 +631,110 @@ pub fn prompt_text(title: &str, label: &str, initial: &str) -> Option<String> {
         }
         let mut buf = [0u16; 512];
         let n = GetWindowTextW(edit, &mut buf);
-        let ok = PROMPT_DONE == 1;
+        let ok = state.done.get() == 1;
+        SetWindowLongPtrW(dlg, GWLP_USERDATA, 0);
         let _ = DestroyWindow(dlg);
         if ok { Some(String::from_utf16_lossy(&buf[..n.max(0) as usize])) } else { None }
     }
 }
 
+enum LDownAction {
+    DragControl(Act, (f32, f32, f32, f32)),
+    Apply(Act, (f32, f32, f32, f32)),
+    AddApp,
+    DragWindow,
+    None,
+}
+
 pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let st = &mut app().set;
     match m {
         WM_MOUSEWHEEL => {
-            st.wheel(((wp.0 >> 16) & 0xFFFF) as i16 as i32);
+            app().set.wheel(((wp.0 >> 16) & 0xFFFF) as i16 as i32);
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
             let (x, y) = win::lparam_xy(lp);
-            let s = app().scale;
-            if let Some((act, rx, ry, rw, rh)) = st.hit(x as f32, y as f32) {
-                if matches!(act, Act::Size | Act::Magnify) {
-                    st.drag = Some(act);
-                    SetCapture(h);
-                    st.apply(act, x as f32, (rx, ry, rw, rh), false);
+            let next = crate::with_app(|a| {
+                let s = a.scale;
+                if let Some((act, rx, ry, rw, rh)) = a.set.hit(x as f32, y as f32) {
+                    if matches!(act, Act::Size | Act::Magnify) {
+                        a.set.drag = Some(act);
+                        LDownAction::DragControl(act, (rx, ry, rw, rh))
+                    } else if act == Act::AddApp {
+                        LDownAction::AddApp
+                    } else {
+                        LDownAction::Apply(act, (rx, ry, rw, rh))
+                    }
+                } else if (y as f32) < 28.0 * s + 40.0 * s {
+                    LDownAction::DragWindow
                 } else {
-                    st.apply(act, x as f32, (rx, ry, rw, rh), true);
+                    LDownAction::None
                 }
-            } else if (y as f32) < 28.0 * s + 40.0 * s {
-                // title strip: drag the window
-                let _ = ReleaseCapture();
-                SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(2)), Some(LPARAM(0)));
-                let mut r = RECT::default();
-                let _ = GetWindowRect(h, &mut r);
-                st.pos = (r.left, r.top);
+            });
+            match next {
+                LDownAction::DragControl(act, r) => {
+                    SetCapture(h);
+                    apply_action(act, x as f32, r, false);
+                }
+                LDownAction::Apply(act, r) => {
+                    apply_action(act, x as f32, r, true);
+                }
+                LDownAction::AddApp => {
+                    crate::post_ui(run_add_app_dialog);
+                }
+                LDownAction::DragWindow => {
+                    // 无 App 借用状态下进入 Win32 拖动模态循环，避免重入 WndProc 产生双 &mut App UB
+                    let _ = ReleaseCapture();
+                    SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(2)), Some(LPARAM(0)));
+                    let mut r = RECT::default();
+                    let _ = GetWindowRect(h, &mut r);
+                    crate::with_app(|a| a.set.pos = (r.left, r.top));
+                }
+                LDownAction::None => {}
             }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            if let Some(act) = st.drag {
-                let (x, _) = win::lparam_xy(lp);
-                if let Some(r) = st.hits.iter().find(|h| h.4 == act).map(|h| (h.0, h.1, h.2, h.3)) {
-                    st.apply(act, x as f32, r, false);
-                }
+            let (x, _) = win::lparam_xy(lp);
+            let drag = crate::with_app(|a| {
+                let act = a.set.drag?;
+                let rect = a.set.hits.iter().find(|h| h.4 == act).map(|h| (h.0, h.1, h.2, h.3))?;
+                Some((act, rect))
+            });
+            if let Some((act, r)) = drag {
+                apply_action(act, x as f32, r, false);
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            if let Some(act) = st.drag.take() {
+            let (x, _) = win::lparam_xy(lp);
+            let drag = crate::with_app(|a| {
+                let act = a.set.drag.take()?;
+                let rect = a.set.hits.iter().find(|h| h.4 == act).map(|h| (h.0, h.1, h.2, h.3));
+                Some((act, rect))
+            });
+            if let Some((act, rect)) = drag {
                 let _ = ReleaseCapture();
-                let (x, _) = win::lparam_xy(lp);
-                if let Some(r) = st.hits.iter().find(|h| h.4 == act).map(|h| (h.0, h.1, h.2, h.3)) {
-                    st.apply(act, x as f32, r, true);
+                if let Some(r) = rect {
+                    apply_action(act, x as f32, r, true);
                 }
             }
             LRESULT(0)
         }
         WM_KEYDOWN => {
             if wp.0 as u16 == VK_ESCAPE.0 {
-                st.close();
+                app().set.close();
             }
             LRESULT(0)
         }
         WM_CLOSE => {
-            st.close();
+            app().set.close();
             LRESULT(0)
         }
         WM_ACTIVATE => {
-            if st.visible { st.redraw_look(); }
+            if app().set.visible {
+                app().set.redraw_look();
+            }
             DefWindowProcW(h, m, wp, lp)
         }
         WM_ERASEBKGND => LRESULT(1),
