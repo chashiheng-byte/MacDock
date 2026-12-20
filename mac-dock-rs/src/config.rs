@@ -165,19 +165,21 @@ impl Config {
     pub fn save_size(&self) {
         let _ = std::fs::write(self.path("docksize.txt"), format!("size={}\nmagnify={}\n", self.s.size, self.s.magnify));
     }
-    /// Write or replace an `@key value` line in dock.txt.
+    /// Write or replace an `@key value` line in dock.txt and sync the in-memory option cache.
     pub fn set_option(&self, key: &str, val: &str) {
+        let key_trim = key.trim();
+        let key_low = key_trim.to_lowercase();
         let p = self.path("dock.txt");
         let text = std::fs::read_to_string(&p).unwrap_or_default();
         let mut out: Vec<String> = Vec::new();
         let mut done = false;
-        let pre = format!("@{}", key);
+        let pre = format!("@{}", key_low);
         for l in text.lines() {
             let t = l.trim().to_lowercase();
-            let hit = t.starts_with(&pre) && !t[pre.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-');
+            let hit = t.strip_prefix(&pre).map(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '-')).unwrap_or(false);
             if hit {
                 if !done {
-                    out.push(format!("@{} {}", key, val));
+                    out.push(format!("@{} {}", key_trim, val));
                     done = true;
                 }
             } else {
@@ -185,9 +187,11 @@ impl Config {
             }
         }
         if !done {
-            out.insert(0, format!("@{} {}", key, val));
+            out.insert(0, format!("@{} {}", key_trim, val));
         }
         let _ = std::fs::write(&p, out.join("\r\n") + "\r\n");
+        let cached = val.trim().trim_start_matches('=').trim().to_string();
+        self.opts.borrow_mut().insert(key_low, cached);
     }
     fn rewrite_pins(&self, f: impl FnOnce(&mut Vec<String>)) {
         let p = self.path("dock.txt");
@@ -337,5 +341,33 @@ impl Config {
         }
         let body: Vec<String> = self.folder_colors.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
         let _ = std::fs::write(self.path("foldercolors.txt"), body.join("\r\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_option_updates_in_memory_cache_and_disk() {
+        let dir = std::env::temp_dir().join(format!("macdock_cfg_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = Config {
+            dir: dir.clone(),
+            entries: vec![],
+            s: Settings::default(),
+            names: HashMap::new(),
+            iconmap: HashMap::new(),
+            choice: HashMap::new(),
+            folder_colors: HashMap::new(),
+            opts: Default::default(),
+        };
+        cfg.set_option("island-water-count", "20261220:3");
+        assert_eq!(cfg.get_opt("island-water-count").as_deref(), Some("20261220:3"));
+        cfg.set_option("island-water-count", "20261220:4");
+        assert_eq!(cfg.get_opt("island-water-count").as_deref(), Some("20261220:4"));
+        cfg.set_option("macosicons-key", "= secret123");
+        assert_eq!(cfg.get_opt("macosicons-key").as_deref(), Some("secret123"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

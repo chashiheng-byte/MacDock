@@ -37,16 +37,22 @@ namespace MacDock
             string ext = Path.GetExtension(t).ToLowerInvariant();
             if (ext == ".lnk")
             {
+                object shObj = null, lnkObj = null;
                 try
                 {
-                    dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-                    dynamic lnk = sh.CreateShortcut(t);
+                    Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                    if (shellType == null) return false;
+                    shObj = Activator.CreateInstance(shellType);
+                    dynamic sh = shObj;
+                    lnkObj = sh.CreateShortcut(t);
+                    dynamic lnk = lnkObj;
                     string tp = lnk.TargetPath; string a = lnk.Arguments;
                     if (string.IsNullOrEmpty(tp) || !File.Exists(tp)) return false;
                     exe = tp; args = string.IsNullOrEmpty(a) ? "" : a + " ";
                     return true;
                 }
                 catch { return false; }
+                finally { ReleaseCom(lnkObj); ReleaseCom(shObj); }
             }
             if (ext == ".exe" || ext == ".bat" || ext == ".cmd") { exe = t; return true; }
             return false;
@@ -54,14 +60,50 @@ namespace MacDock
 
         public static bool CanOpenWith(string target) { string e, a; return ResolveApp(target, out e, out a); }
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null && Marshal.IsComObject(o))
+                try { Marshal.ReleaseComObject(o); } catch { }
+        }
+
+        static string QuoteArg(string arg)
+        {
+            if (string.IsNullOrEmpty(arg)) return "\"\"";
+            var sb = new System.Text.StringBuilder(arg.Length + 4);
+            sb.Append('"');
+            int slashes = 0;
+            for (int i = 0; i < arg.Length; i++)
+            {
+                char c = arg[i];
+                if (c == '\\') slashes++;
+                else if (c == '"')
+                {
+                    sb.Append('\\', slashes * 2 + 1);
+                    sb.Append('"');
+                    slashes = 0;
+                }
+                else
+                {
+                    if (slashes > 0) { sb.Append('\\', slashes); slashes = 0; }
+                    sb.Append(c);
+                }
+            }
+            if (slashes > 0) sb.Append('\\', slashes * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
         public static bool OpenWith(string target, string[] files)
         {
+            if (files == null || files.Length == 0) return false;
             string exe, args;
             if (!ResolveApp(target, out exe, out args)) return false;
             try
             {
-                string list = string.Join(" ", files.Select(f => "\"" + f + "\""));
-                Process.Start(new ProcessStartInfo(exe, args + list) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(files[0]) ?? "" });
+                string list = string.Join(" ", files.Select(f => QuoteArg(f)).ToArray());
+                string wd = Path.GetDirectoryName(files[0]);
+                if (string.IsNullOrEmpty(wd)) wd = Path.GetPathRoot(files[0]) ?? "";
+                Process.Start(new ProcessStartInfo(exe, args + list) { UseShellExecute = true, WorkingDirectory = wd });
                 return true;
             }
             catch { return false; }
@@ -112,7 +154,7 @@ namespace MacDock
                         Run(op, files, folder);
                     }
                 }
-                catch { }
+                catch (Exception ex) { Program.Log("DockDrop Transfer failed: " + ex.Message); }
                 if (done != null) done();
             });
             t.SetApartmentState(ApartmentState.STA);
@@ -158,16 +200,62 @@ namespace MacDock
             }
         }
 
+        static string LinkBaseName(string path)
+        {
+            string trimmed = (path ?? "").TrimEnd('\\', '/');
+            string baseName = Path.GetFileName(trimmed);
+            if (!string.IsNullOrEmpty(baseName)) return baseName;
+            string root = null;
+            try { root = Path.GetPathRoot(path); } catch { }
+            if (!string.IsNullOrEmpty(root))
+            {
+                string letter = root.TrimEnd('\\', '/', ':');
+                try
+                {
+                    var di = new DriveInfo(root);
+                    string vol = di.IsReady ? di.VolumeLabel : "";
+                    if (!string.IsNullOrEmpty(vol) && !string.IsNullOrEmpty(letter))
+                        baseName = vol + " (" + letter + ")";
+                    else if (!string.IsNullOrEmpty(letter))
+                        baseName = "Drive " + letter;
+                }
+                catch
+                {
+                    if (!string.IsNullOrEmpty(letter)) baseName = "Drive " + letter;
+                }
+            }
+            if (string.IsNullOrEmpty(baseName)) baseName = "Shortcut";
+            foreach (char bad in Path.GetInvalidFileNameChars()) baseName = baseName.Replace(bad, '_');
+            return baseName;
+        }
+
         static void MakeLinks(string[] files, string folder)
         {
-            dynamic sh = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            foreach (string f in files)
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return;
+            object shObj = Activator.CreateInstance(shellType);
+            try
             {
-                string name = Path.GetFileName(f.TrimEnd((char)92)) + " - Shortcut", lnk = Path.Combine(folder, name + ".lnk");
-                for (int i = 2; File.Exists(lnk); i++) lnk = Path.Combine(folder, name + " (" + i + ").lnk");
-                dynamic s = sh.CreateShortcut(lnk);
-                s.TargetPath = f; s.Save();
+                dynamic sh = shObj;
+                foreach (string f in files)
+                {
+                    object sObj = null;
+                    try
+                    {
+                        string name = LinkBaseName(f) + " - Shortcut", lnk = Path.Combine(folder, name + ".lnk");
+                        for (int i = 2; File.Exists(lnk); i++) lnk = Path.Combine(folder, name + " (" + i + ").lnk");
+                        sObj = sh.CreateShortcut(lnk);
+                        dynamic s = sObj;
+                        s.TargetPath = f; s.Save();
+                    }
+                    catch (Exception ex)
+                    {
+                        Program.Log("DockDrop MakeLinks failed for " + f + ": " + ex.Message);
+                    }
+                    finally { ReleaseCom(sObj); }
+                }
             }
+            finally { ReleaseCom(shObj); }
         }
     }
 }

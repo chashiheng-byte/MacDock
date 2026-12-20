@@ -323,15 +323,75 @@ pub fn wait_saved(path: &PathBuf) -> bool {
 
 // ---------- recording ----------
 
+struct FfmpegCtrl {
+    stop: Arc<AtomicBool>,
+    stdin: Option<std::process::ChildStdin>,
+    dead: Arc<AtomicBool>,
+}
+
+impl FfmpegCtrl {
+    fn request_stop(&mut self) {
+        use std::io::Write;
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut s) = self.stdin.take() {
+            let _ = s.write_all(b"q\n");
+            let _ = s.flush();
+        }
+    }
+}
+
+impl Drop for FfmpegCtrl {
+    fn drop(&mut self) {
+        if !self.dead.load(Ordering::Acquire) {
+            self.request_stop();
+        }
+    }
+}
+
+struct FfmpegChild {
+    child: std::process::Child,
+    reaped: bool,
+}
+
+impl FfmpegChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let res = self.child.try_wait()?;
+        if res.is_some() {
+            self.reaped = true;
+        }
+        Ok(res)
+    }
+
+    fn kill_and_wait(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
+}
+
+impl Drop for FfmpegChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+            self.reaped = true;
+        }
+    }
+}
+
 enum Rec {
     GameBar(std::time::SystemTime),
-    Ffmpeg(Arc<AtomicBool>, Option<std::process::ChildStdin>, Arc<AtomicBool>),
+    Ffmpeg(FfmpegCtrl),
 }
 static REC: Mutex<Option<(Rec, Instant)>> = Mutex::new(None);
 
 pub fn recording() -> bool {
     match REC.lock().unwrap().as_ref() {
-        Some((Rec::Ffmpeg(_, _, dead), _)) => !dead.load(Ordering::Relaxed),
+        Some((Rec::Ffmpeg(ctrl), _)) => !ctrl.dead.load(Ordering::Acquire),
         Some(_) => true,
         None => false,
     }
@@ -357,7 +417,6 @@ fn win_alt_r() {
 }
 
 pub fn toggle_record() {
-    use std::io::Write;
     use std::os::windows::process::CommandExt;
     popup::close();
     let live = recording();
@@ -367,12 +426,8 @@ pub fn toggle_record() {
             win_alt_r();
             show_gamebar_file(since);
         }
-        Some((Rec::Ffmpeg(stop, stdin, _), _)) if live => {
-            stop.store(true, Ordering::SeqCst);
-            if let Some(mut s) = stdin {
-                let _ = s.write_all(b"q");
-                let _ = s.flush();
-            }
+        Some((Rec::Ffmpeg(mut ctrl), _)) if live => {
+            ctrl.request_stop();
         }
         _ => match find_ffmpeg() {
             None => {
@@ -386,25 +441,39 @@ pub fn toggle_record() {
                     .args(["-y", "-f", "gdigrab", "-framerate", "30", "-i", "desktop", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
                     .arg(&path)
                     .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .creation_flags(0x0800_0000)
                     .spawn();
                 match child {
                     Err(e) => super::toast(&format!("Recording failed: {}", e)),
                     Ok(mut c) => {
                         let (stop, dead) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-                        *REC.lock().unwrap() = Some((Rec::Ffmpeg(stop.clone(), c.stdin.take(), dead.clone()), Instant::now()));
+                        let stdin = c.stdin.take();
+                        *REC.lock().unwrap() = Some((Rec::Ffmpeg(FfmpegCtrl { stop: stop.clone(), stdin, dead: dead.clone() }), Instant::now()));
+                        let mut proc = FfmpegChild { child: c, reaped: false };
                         std::thread::spawn(move || {
                             let mut asked: Option<Instant> = None;
-                            while let Ok(None) = c.try_wait() {
-                                if stop.load(Ordering::SeqCst) {
-                                    // our own ffmpeg only, if it ignores "q" for 8 s
-                                    if asked.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(8) {
-                                        let _ = c.kill();
+                            loop {
+                                match proc.try_wait() {
+                                    Ok(Some(_)) => break,
+                                    Ok(None) => {
+                                        if stop.load(Ordering::SeqCst) {
+                                            // our own ffmpeg only, if it ignores "q\n" for 8 s
+                                            if asked.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(8) {
+                                                proc.kill_and_wait();
+                                                break;
+                                            }
+                                        }
+                                        std::thread::sleep(Duration::from_millis(100));
+                                    }
+                                    Err(_) => {
+                                        proc.kill_and_wait();
+                                        break;
                                     }
                                 }
-                                std::thread::sleep(Duration::from_millis(100));
                             }
-                            dead.store(true, Ordering::Relaxed);
+                            dead.store(true, Ordering::Release);
                             if stop.load(Ordering::SeqCst) {
                                 util::post(Ev::Recorded(path));
                             } else {

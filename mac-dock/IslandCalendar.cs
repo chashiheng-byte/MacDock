@@ -128,9 +128,13 @@ namespace MacDock
                 using (var res = req.GetResponse())
                 using (var r = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
                 {
-                    var buf = new char[8 * 1024 * 1024];
-                    int n = r.ReadBlock(buf, 0, buf.Length);
-                    return new string(buf, 0, n);
+                    const int maxChars = 8 * 1024 * 1024;
+                    var sb = new StringBuilder();
+                    var chunk = new char[16 * 1024];
+                    int n;
+                    while (sb.Length < maxChars && (n = r.Read(chunk, 0, Math.Min(chunk.Length, maxChars - sb.Length))) > 0)
+                        sb.Append(chunk, 0, n);
+                    return sb.ToString();
                 }
             }
             return File.ReadAllText(src, Encoding.UTF8);
@@ -142,30 +146,54 @@ namespace MacDock
         }
         static object Prop(object o, string name) { return Invoke(o, name, BindingFlags.GetProperty); }
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null && Marshal.IsComObject(o))
+                try { Marshal.ReleaseComObject(o); } catch { }
+        }
+
         // Only attaches to an Outlook that is already open: it is never started just for this.
         static bool Outlook(List<CalEvent> into, DateTime from, DateTime to, bool allDay, int most)
         {
-            if (System.Diagnostics.Process.GetProcessesByName("OUTLOOK").Length == 0) return false;
-            object app = Marshal.GetActiveObject("Outlook.Application");
-            object ns = Invoke(app, "GetNamespace", BindingFlags.InvokeMethod, "MAPI");
-            object folder = Invoke(ns, "GetDefaultFolder", BindingFlags.InvokeMethod, 9); // olFolderCalendar
-            object items = Prop(folder, "Items");
-            Invoke(items, "Sort", BindingFlags.InvokeMethod, "[Start]");
-            Invoke(items, "IncludeRecurrences", BindingFlags.SetProperty, true);
-            string filter = "[End] > '" + from.ToString("g") + "' AND [Start] < '" + to.ToString("g") + "'";
-            object found = Invoke(items, "Restrict", BindingFlags.InvokeMethod, filter);
-            object item = Invoke(found, "GetFirst", BindingFlags.InvokeMethod);
-            for (int i = 0; item != null && i < most; i++)
+            System.Diagnostics.Process[] procs = System.Diagnostics.Process.GetProcessesByName("OUTLOOK");
+            bool running = procs.Length > 0;
+            foreach (System.Diagnostics.Process p in procs) p.Dispose();
+            if (!running) return false;
+            object app = null, ns = null, folder = null, items = null, found = null, item = null;
+            try
             {
-                bool whole = (bool)Prop(item, "AllDayEvent");
-                if (allDay || !whole)
+                app = Marshal.GetActiveObject("Outlook.Application");
+                ns = Invoke(app, "GetNamespace", BindingFlags.InvokeMethod, "MAPI");
+                folder = Invoke(ns, "GetDefaultFolder", BindingFlags.InvokeMethod, 9); // olFolderCalendar
+                items = Prop(folder, "Items");
+                Invoke(items, "Sort", BindingFlags.InvokeMethod, "[Start]");
+                Invoke(items, "IncludeRecurrences", BindingFlags.SetProperty, true);
+                string filter = "[End] > '" + from.ToString("g") + "' AND [Start] < '" + to.ToString("g") + "'";
+                found = Invoke(items, "Restrict", BindingFlags.InvokeMethod, filter);
+                item = Invoke(found, "GetFirst", BindingFlags.InvokeMethod);
+                for (int i = 0; item != null && i < most; i++)
                 {
-                    string where = (Prop(item, "Location") as string ?? "") + " " + (Prop(item, "Body") as string ?? "");
-                    into.Add(new CalEvent { AllDay = whole, Source = 2, Title = Prop(item, "Subject") as string ?? "Meeting", Start = (DateTime)Prop(item, "Start"), End = (DateTime)Prop(item, "End"), JoinUrl = Ics.JoinLink(where) });
+                    bool whole = (bool)Prop(item, "AllDayEvent");
+                    if (allDay || !whole)
+                    {
+                        string where = (Prop(item, "Location") as string ?? "") + " " + (Prop(item, "Body") as string ?? "");
+                        into.Add(new CalEvent { AllDay = whole, Source = 2, Title = Prop(item, "Subject") as string ?? "Meeting", Start = (DateTime)Prop(item, "Start"), End = (DateTime)Prop(item, "End"), JoinUrl = Ics.JoinLink(where) });
+                    }
+                    object next = Invoke(found, "GetNext", BindingFlags.InvokeMethod);
+                    ReleaseCom(item);
+                    item = next;
                 }
-                item = Invoke(found, "GetNext", BindingFlags.InvokeMethod);
+                return true;
             }
-            return true;
+            finally
+            {
+                ReleaseCom(item);
+                ReleaseCom(found);
+                ReleaseCom(items);
+                ReleaseCom(folder);
+                ReleaseCom(ns);
+                ReleaseCom(app);
+            }
         }
     }
 
@@ -216,11 +244,55 @@ namespace MacDock
             return DateTime.TryParseExact(value, allDay ? "yyyyMMdd" : "yyyyMMdd'T'HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out t);
         }
 
+        static bool TryAddDays(DateTime d, double days, out DateTime result)
+        {
+            if (double.IsNaN(days) || double.IsInfinity(days)) { result = DateTime.MaxValue; return false; }
+            double maxDays = (DateTime.MaxValue - d).TotalDays;
+            double minDays = (DateTime.MinValue - d).TotalDays;
+            if (days > maxDays || days < minDays) { result = days > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+            try { result = d.AddDays(days); return true; }
+            catch (ArgumentOutOfRangeException) { result = days > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+        }
+
+        static bool TryAddMonths(DateTime d, long months, out DateTime result)
+        {
+            if (months > 120000 || months < -120000) { result = months > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+            try { result = d.AddMonths((int)months); return true; }
+            catch (ArgumentOutOfRangeException) { result = months > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+        }
+
+        static bool TryAddYears(DateTime d, long years, out DateTime result)
+        {
+            if (years > 10000 || years < -10000) { result = years > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+            try { result = d.AddYears((int)years); return true; }
+            catch (ArgumentOutOfRangeException) { result = years > 0 ? DateTime.MaxValue : DateTime.MinValue; return false; }
+        }
+
+        static DateTime ClampAdd(DateTime d, TimeSpan delta)
+        {
+            long ticks = d.Ticks;
+            long add = delta.Ticks;
+            if (add > 0 && DateTime.MaxValue.Ticks - ticks < add) return DateTime.SpecifyKind(DateTime.MaxValue, d.Kind);
+            if (add < 0 && ticks - DateTime.MinValue.Ticks < -add) return DateTime.SpecifyKind(DateTime.MinValue, d.Kind);
+            return new DateTime(ticks + add, d.Kind);
+        }
+
         static DateTime Utc(DateTime t, TimeZoneInfo z)
         {
             t = DateTime.SpecifyKind(t, DateTimeKind.Unspecified);
-            if (z.IsInvalidTime(t)) t = t.AddHours(1);
-            return TimeZoneInfo.ConvertTimeToUtc(t, z);
+            try
+            {
+                if (z.IsInvalidTime(t))
+                {
+                    DateTime shifted;
+                    if (TryAddDays(t, 1.0 / 24.0, out shifted)) t = shifted;
+                }
+                return TimeZoneInfo.ConvertTimeToUtc(t, z);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                return t.Year >= 5000 ? DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc) : DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+            }
         }
 
         static string Unescape(string s) { return s.Replace("\\n", " ").Replace("\\N", " ").Replace("\\,", ",").Replace("\\;", ";").Replace("\\\\", "\\"); }
@@ -284,12 +356,14 @@ namespace MacDock
             {
                 if ((r.AllDay && !allDay) || r.Cancelled) continue;
                 TimeSpan len = r.End - r.Start;
-                foreach (DateTime s in r.Rule == null || r.RecurrenceUtc.HasValue ? new[] { r.Start } : (IEnumerable<DateTime>)Expand(r.Start, r.Rule, r.Zone, from - len, to))
+                DateTime expandFrom = ClampAdd(from, TimeSpan.FromTicks(-len.Ticks));
+                foreach (DateTime s in r.Rule == null || r.RecurrenceUtc.HasValue ? new[] { r.Start } : (IEnumerable<DateTime>)Expand(r.Start, r.Rule, r.Zone, expandFrom, to))
                 {
                     DateTime u = Utc(s, r.Zone);
-                    if (u + len <= from || u > to) continue;
+                    DateTime uEnd = ClampAdd(u, len);
+                    if (uEnd <= from || u > to) continue;
                     if (r.Rule != null && !r.RecurrenceUtc.HasValue && (moved.Contains(r.Uid + "|" + u.Ticks) || r.ExUtc.Contains(u))) continue;
-                    list.Add(new CalEvent { AllDay = r.AllDay, Title = r.Title, Start = u.ToLocalTime(), End = (u + len).ToLocalTime(), JoinUrl = JoinLink(r.Text) });
+                    list.Add(new CalEvent { AllDay = r.AllDay, Title = r.Title, Start = u.ToLocalTime(), End = uEnd.ToLocalTime(), JoinUrl = JoinLink(r.Text) });
                 }
             }
             return list;
@@ -307,7 +381,20 @@ namespace MacDock
             interval = Math.Max(1, interval);
             if (f.TryGetValue("COUNT", out v)) int.TryParse(v, out count);
             DateTime until = DateTime.MaxValue;
-            if (f.TryGetValue("UNTIL", out v)) { DateTime t; TimeZoneInfo z; bool day; if (Time(v, zone, out t, out z, out day)) until = Utc(day ? t.AddDays(1).AddSeconds(-1) : t, z); }
+            if (f.TryGetValue("UNTIL", out v))
+            {
+                DateTime t; TimeZoneInfo z; bool day;
+                if (Time(v, zone, out t, out z, out day))
+                {
+                    DateTime endDay = t;
+                    if (day)
+                    {
+                        DateTime nextDay;
+                        endDay = TryAddDays(t, 1, out nextDay) ? nextDay.AddSeconds(-1) : DateTime.MaxValue;
+                    }
+                    until = Utc(endDay, z);
+                }
+            }
             string[] byDay = f.TryGetValue("BYDAY", out v) ? v.Split(',') : new string[0];
             var days = new[] { "SU", "MO", "TU", "WE", "TH", "FR", "SA" };
 
@@ -318,18 +405,37 @@ namespace MacDock
                 var batch = new List<DateTime>();
                 if (freq == "DAILY")
                 {
-                    DateTime d = start.AddDays(period * (double)interval);
+                    DateTime d;
+                    if (!TryAddDays(start, period * (double)interval, out d)) break;
                     if (byDay.Length == 0 || Array.IndexOf(byDay, days[(int)d.DayOfWeek]) >= 0) batch.Add(d);
                 }
                 else if (freq == "WEEKLY")
                 {
-                    DateTime week = start.AddDays(-(((int)start.DayOfWeek + 6) % 7) + 7.0 * period * interval); // Monday
-                    if (byDay.Length == 0) batch.Add(start.AddDays(7.0 * period * interval));
-                    else for (int i = 0; i < 7; i++) { DateTime d = week.AddDays(i); if (d >= start && Array.IndexOf(byDay, days[(int)d.DayOfWeek]) >= 0) batch.Add(d); }
+                    if (byDay.Length == 0)
+                    {
+                        DateTime d;
+                        if (!TryAddDays(start, 7.0 * period * interval, out d)) break;
+                        batch.Add(d);
+                    }
+                    else
+                    {
+                        double weekOffset = -(((int)start.DayOfWeek + 6) % 7) + 7.0 * period * interval;
+                        for (int i = 0; i < 7; i++)
+                        {
+                            DateTime d;
+                            if (!TryAddDays(start, weekOffset + i, out d))
+                            {
+                                if (weekOffset + i > 0) return result;
+                                continue;
+                            }
+                            if (d >= start && Array.IndexOf(byDay, days[(int)d.DayOfWeek]) >= 0) batch.Add(d);
+                        }
+                    }
                 }
                 else if (freq == "MONTHLY")
                 {
-                    DateTime month = new DateTime(start.Year, start.Month, 1).AddMonths(period * interval);
+                    DateTime month;
+                    if (!TryAddMonths(new DateTime(start.Year, start.Month, 1), (long)period * interval, out month)) break;
                     int n = DateTime.DaysInMonth(month.Year, month.Month);
                     if (byDay.Length > 0)
                     {
@@ -355,7 +461,12 @@ namespace MacDock
                         if (md >= 1 && md <= n) batch.Add(month.AddDays(md - 1) + start.TimeOfDay);
                     }
                 }
-                else if (freq == "YEARLY") batch.Add(start.AddYears(period * interval));
+                else if (freq == "YEARLY")
+                {
+                    DateTime d;
+                    if (!TryAddYears(start, (long)period * interval, out d)) break;
+                    batch.Add(d);
+                }
                 else { result.Add(start); break; }
 
                 foreach (DateTime d in batch)
@@ -411,25 +522,27 @@ namespace MacDock
             DrawCard(g, card, alpha);
             float cy = card.Top + card.Height / 2f, tx = card.Left + 38;
             IslandGlyphs.DrawSharp(g, "calendar", card.Left + 20, cy, 0.85f * Ds, A(Color.FromArgb(255, 105, 97), alpha));
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            CalEvent e = CalendarFeed.Next;
-            if (e == null)
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                g.DrawStringAA(CalendarFeed.Offline ? NetCfg.Blocked : CalendarFeed.Failed ? "Calendar could not be loaded" : "No upcoming meetings", bodyFont, gray, new RectangleF(tx, card.Top, card.Right - tx - 8, card.Height), fmt);
-                return;
+                CalEvent e = CalendarFeed.Next;
+                if (e == null)
+                {
+                    g.DrawStringAA(CalendarFeed.Offline ? NetCfg.Blocked : CalendarFeed.Failed ? "Calendar could not be loaded" : "No upcoming meetings", bodyFont, gray, new RectangleF(tx, card.Top, card.Right - tx - 8, card.Height), fmt);
+                    return;
+                }
+                float jw = e.JoinUrl != null ? 66 * Ds : 0, tw = card.Right - tx - jw - 14, half = card.Height / 2f;
+                string title = Typography.Safe(e.Title);
+                DrawRich(g, title, Typography.FontFor(bodyFont, title), white, new RectangleF(tx, card.Top + 1, tw, half), fmt);
+                g.DrawStringAA(Countdown(e), nameFont, gray, new RectangleF(tx, card.Top + half - 1, tw, half), fmt);
+                if (e.JoinUrl == null) return;
+                string url = e.JoinUrl;
+                var r = new Rectangle((int)(card.Right - 8 - jw), (int)(cy - 12 * Ds), (int)jw, (int)(24 * Ds));
+                hits.Add(new Hit { Rect = r, Click = () => Join(url) });
+                using (var path = Layered.RoundedRect(r, r.Height / 2f))
+                using (var b = new SolidBrush(A(Color.FromArgb(48, 209, 88), alpha))) g.FillPath(b, path);
+                IslandGlyphs.DrawSharp(g, "video", r.Left + 17 * Ds, cy, 0.6f * Ds, A(Color.White, alpha));
+                g.DrawStringAA("Join", boldFont, white, new RectangleF(r.Left + 27 * Ds, r.Top, r.Width - 29 * Ds, r.Height), fmt);
             }
-            float jw = e.JoinUrl != null ? 66 * Ds : 0, tw = card.Right - tx - jw - 14, half = card.Height / 2f;
-            string title = Typography.Safe(e.Title);
-            DrawRich(g, title, Typography.FontFor(bodyFont, title), white, new RectangleF(tx, card.Top + 1, tw, half), fmt);
-            g.DrawStringAA(Countdown(e), nameFont, gray, new RectangleF(tx, card.Top + half - 1, tw, half), fmt);
-            if (e.JoinUrl == null) return;
-            string url = e.JoinUrl;
-            var r = new Rectangle((int)(card.Right - 8 - jw), (int)(cy - 12 * Ds), (int)jw, (int)(24 * Ds));
-            hits.Add(new Hit { Rect = r, Click = () => Join(url) });
-            using (var path = Layered.RoundedRect(r, r.Height / 2f))
-            using (var b = new SolidBrush(A(Color.FromArgb(48, 209, 88), alpha))) g.FillPath(b, path);
-            IslandGlyphs.DrawSharp(g, "video", r.Left + 17 * Ds, cy, 0.6f * Ds, A(Color.White, alpha));
-            g.DrawStringAA("Join", boldFont, white, new RectangleF(r.Left + 27 * Ds, r.Top, r.Width - 29 * Ds, r.Height), fmt);
         }
 
         void Join(string url)

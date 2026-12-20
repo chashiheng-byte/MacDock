@@ -788,6 +788,10 @@ static class Setup
     }
     static void Extract(string dest, Action<float> progress)
     {
+        string sep = Path.DirectorySeparatorChar.ToString();
+        string destRoot = Path.GetFullPath(dest).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (destRoot.Length == 2 && destRoot[1] == ':') destRoot += sep;
+        string prefix = destRoot.EndsWith(sep, StringComparison.Ordinal) ? destRoot : destRoot + sep;
         using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))
         using (var z = new ZipArchive(s))
         {
@@ -795,9 +799,9 @@ static class Setup
             foreach (var e in z.Entries)
             {
                 i++; if (progress != null) progress(i / (float)n);
-                if (e.FullName.EndsWith("/")) continue;
-                string t = Path.GetFullPath(Path.Combine(dest, e.FullName));
-                if (!t.StartsWith(dest + Path.DirectorySeparatorChar)) continue; // no path escape
+                if (string.IsNullOrEmpty(e.Name) || e.FullName.EndsWith("/") || e.FullName.EndsWith("\\")) continue;
+                string t = Path.GetFullPath(Path.Combine(destRoot, e.FullName));
+                if (!t.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue; // no path escape
                 Directory.CreateDirectory(Path.GetDirectoryName(t));
                 e.ExtractToFile(t, true);
             }
@@ -889,12 +893,21 @@ static class Setup
             Log("extracted payload to " + dest);
             rep(0.92f, T.L("正在运行安装脚本…", "Running install scripts…"));
             string exe = Path.Combine(dest, "bin", "MacDock.exe");
-            File.Copy(Assembly.GetExecutingAssembly().Location, Path.Combine(dest, "Setup.exe"), true);
-            Log("copied Setup.exe (the uninstaller)");
+            string self = Assembly.GetExecutingAssembly().Location;
+            string setupTarget = Path.Combine(dest, "Setup.exe");
+            if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(setupTarget), StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(self, setupTarget, true);
+                Log("copied Setup.exe (the uninstaller)");
+            }
+            else
+            {
+                Log("Setup.exe already running from install folder, skipped self-copy");
+            }
             try
             {
                 string oldTmp = Path.Combine(Path.GetTempPath(), "MacDock-Uninstall.exe");
-                if (File.Exists(oldTmp) && !string.Equals(Path.GetFullPath(Assembly.GetExecutingAssembly().Location), Path.GetFullPath(oldTmp), StringComparison.OrdinalIgnoreCase))
+                if (File.Exists(oldTmp) && !string.Equals(Path.GetFullPath(self), Path.GetFullPath(oldTmp), StringComparison.OrdinalIgnoreCase))
                     File.Delete(oldTmp);
             }
             catch { }

@@ -93,7 +93,7 @@ namespace MacDock
             var r = new RectangleF(iconRight - w + 6 * Ds, iconTop - 4 * Ds, w, h);
             using (var path = Layered.RoundedRect(r, h / 2f))
             using (var b = new SolidBrush(A(Color.FromArgb(255, 69, 58), alpha))) g.FillPath(b, path);
-            var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip };
+            using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip })
             using (var b = new SolidBrush(A(Color.White, alpha)))
                 g.DrawStringAA(text, badgeFont, b, r, center);
         }

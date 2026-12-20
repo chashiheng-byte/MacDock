@@ -219,8 +219,11 @@ impl Img {
 }
 impl Drop for Img {
     fn drop(&mut self) {
-        unsafe {
-            GdipDisposeImage(self.bmp as *mut GpImage);
+        if !self.bmp.is_null() {
+            unsafe {
+                GdipDisposeImage(self.bmp as *mut GpImage);
+            }
+            self.bmp = null_mut();
         }
     }
 }
@@ -235,6 +238,12 @@ unsafe fn make_dib(dc: HDC, w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
     bi.bmiHeader.biCompression = BI_RGB.0;
     let mut bits: *mut std::ffi::c_void = null_mut();
     let dib = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+    if dib.is_invalid() || bits.is_null() {
+        if !dib.is_invalid() {
+            let _ = DeleteObject(dib.into());
+        }
+        return None;
+    }
     Some((dib, bits as *mut u8))
 }
 
@@ -260,12 +269,29 @@ impl Gfx {
         let (w, h) = (w.max(1), h.max(1));
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let (dib, bits) = make_dib(dc, w, h)?;
+            if dc.is_invalid() {
+                return None;
+            }
+            let Some((dib, bits)) = make_dib(dc, w, h) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
             let old = SelectObject(dc, dib.into());
             let mut bmp: *mut GpBitmap = null_mut();
-            GdipCreateBitmapFromScan0(w, h, w * 4, 0x000E200B, Some(bits as *const u8), &mut bmp);
+            if GdipCreateBitmapFromScan0(w, h, w * 4, 0x000E200B, Some(bits as *const u8), &mut bmp) != Status(0) || bmp.is_null() {
+                SelectObject(dc, old);
+                let _ = DeleteObject(dib.into());
+                let _ = DeleteDC(dc);
+                return None;
+            }
             let mut g: *mut GpGraphics = null_mut();
-            GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut g);
+            if GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut g) != Status(0) || g.is_null() {
+                GdipDisposeImage(bmp as *mut GpImage);
+                SelectObject(dc, old);
+                let _ = DeleteObject(dib.into());
+                let _ = DeleteDC(dc);
+                return None;
+            }
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             GdipSetInterpolationMode(g, InterpolationModeHighQualityBilinear);
             GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
@@ -483,13 +509,19 @@ impl Gfx {
 
     unsafe fn ensure_mask(&mut self) {
         if self.mdc.is_invalid() {
-            self.mdc = CreateCompatibleDC(None);
-            if let Some((d, b)) = make_dib(self.mdc, self.w, self.h) {
+            let mdc = CreateCompatibleDC(None);
+            if mdc.is_invalid() {
+                return;
+            }
+            if let Some((d, b)) = make_dib(mdc, self.w, self.h) {
+                self.mdc = mdc;
                 self.mdib = d;
                 self.mbits = b;
-                self.mold = SelectObject(self.mdc, d.into());
-                SetBkMode(self.mdc, TRANSPARENT);
-                SetTextColor(self.mdc, COLORREF(0x00FFFFFF));
+                self.mold = SelectObject(mdc, d.into());
+                SetBkMode(mdc, TRANSPARENT);
+                SetTextColor(mdc, COLORREF(0x00FFFFFF));
+            } else {
+                let _ = DeleteDC(mdc);
             }
         }
     }
@@ -585,18 +617,30 @@ impl Drop for Gfx {
     fn drop(&mut self) {
         unsafe {
             for f in &self.fonts {
-                let _ = DeleteObject(f.2.into());
+                if !f.2.is_invalid() {
+                    let _ = DeleteObject(f.2.into());
+                }
             }
             if !self.mdc.is_invalid() {
                 SelectObject(self.mdc, self.mold);
-                let _ = DeleteObject(self.mdib.into());
+                if !self.mdib.is_invalid() {
+                    let _ = DeleteObject(self.mdib.into());
+                }
                 let _ = DeleteDC(self.mdc);
             }
-            GdipDeleteGraphics(self.g);
-            GdipDisposeImage(self.bmp as *mut GpImage);
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.dib.into());
-            let _ = DeleteDC(self.dc);
+            if !self.g.is_null() {
+                GdipDeleteGraphics(self.g);
+            }
+            if !self.bmp.is_null() {
+                GdipDisposeImage(self.bmp as *mut GpImage);
+            }
+            if !self.dc.is_invalid() {
+                SelectObject(self.dc, self.old);
+                if !self.dib.is_invalid() {
+                    let _ = DeleteObject(self.dib.into());
+                }
+                let _ = DeleteDC(self.dc);
+            }
         }
     }
 }

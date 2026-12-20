@@ -216,7 +216,7 @@ namespace MacDock
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             GlassRim.Draw(g, new RectangleF(0.5f, 0.5f, Width - 1, Height - 1), 24 * s, s, false, false);
-            var fmt = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            using (var fmt = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             using (var font = Typography.Pixel(11 * s, FontStyle.Regular, string.Concat(items.Select(x => x.Label))))
                 for (int i = 0; i < items.Count; i++)
                 {

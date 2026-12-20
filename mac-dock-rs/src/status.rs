@@ -57,10 +57,12 @@ impl Status {
                 let (mut i, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
                 if GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u)).is_ok() {
                     let f = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
-                    let (idle, total) = (f(i), f(k) + f(u));
-                    if last_total != 0 && total > last_total {
-                        let dt = (total - last_total) as f32;
-                        s.cpu = (100.0 * (1.0 - (idle - last_idle) as f32 / dt)).clamp(0.0, 100.0);
+                    let (idle, total) = (f(i), f(k).saturating_add(f(u)));
+                    let dt_u64 = total.saturating_sub(last_total);
+                    let di_u64 = idle.saturating_sub(last_idle);
+                    if last_total != 0 && dt_u64 > 0 {
+                        let dt = dt_u64 as f32;
+                        s.cpu = (100.0 * (1.0 - di_u64 as f32 / dt)).clamp(0.0, 100.0);
                     }
                     last_idle = idle;
                     last_total = total;
@@ -86,8 +88,8 @@ impl Status {
                     let (mut rx, mut tx) = (0u64, 0u64);
                     for r in rows {
                         if r.OperStatus.0 == 1 && r.Type != 24 && r.Type != 131 {
-                            rx += r.InOctets;
-                            tx += r.OutOctets;
+                            rx = rx.saturating_add(r.InOctets);
+                            tx = tx.saturating_add(r.OutOctets);
                             if r.Type == 71 {
                                 s.wifi = true;
                             }
@@ -288,7 +290,7 @@ pub fn disk_used_pct() -> f32 {
     let (mut free, mut total) = (0u64, 0u64);
     unsafe {
         if GetDiskFreeSpaceExW(crate::util::pw(&root), Some(&mut free), Some(&mut total), None).is_ok() && total > 0 {
-            return 100.0 * (1.0 - free as f32 / total as f32);
+            return (100.0 * (total.saturating_sub(free) as f32 / total as f32)).clamp(0.0, 100.0);
         }
     }
     0.0

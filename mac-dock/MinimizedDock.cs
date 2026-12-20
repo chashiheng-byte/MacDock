@@ -416,9 +416,9 @@ namespace MacDock
             if (tile == null)
             {
                 Item owner = items.Find(x => x.Kind == Kind.App && x.Handles.Contains(hwnd));
-                var title = new System.Text.StringBuilder(256); Win32.GetWindowText(hwnd, title, title.Capacity);
+                string title = WinUtil.TitleOf(hwnd);
                 tile = new Item { Kind = Kind.Minimized, Section = 3, Target = "min|" + hwnd.ToInt64(), Handles = new System.Collections.Generic.List<IntPtr> { hwnd },
-                    Label = title.Length > 0 ? title.ToString() : (owner != null ? owner.Label : "Window") };
+                    Label = title.Length > 0 ? title : (owner != null ? owner.Label : "Window") };
                 tile.Icon = MinimizedDock.Tile(hwnd, owner != null ? owner.Icon : null) ?? Logo();
                 var list = new System.Collections.Generic.List<Item>(items); // a copy: the effect's thread reads the old one
                 int at = list.FindLastIndex(x => x.Kind == Kind.Minimized) + 1;

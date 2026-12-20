@@ -64,6 +64,14 @@ namespace MacDock
         Item combineHot, combineCandidate; // dock item the dragged app would join; armed after resting on it
         DateTime combineSince;
         readonly Dictionary<string, KeyValuePair<string, Bitmap>> folderTiles = new Dictionary<string, KeyValuePair<string, Bitmap>>();
+        bool folderTilesDisposedHooked;
+
+        void DisposeFolderTiles(object sender, EventArgs e)
+        {
+            foreach (KeyValuePair<string, Bitmap> kv in folderTiles.Values)
+                if (kv.Value != null) { try { kv.Value.Dispose(); } catch { } }
+            folderTiles.Clear();
+        }
 
         IEnumerable<string> FolderTargets()
         {
@@ -74,6 +82,7 @@ namespace MacDock
 
         void BuildFolder(Item it)
         {
+            if (!folderTilesDisposedHooked) { folderTilesDisposedHooked = true; Disposed += DisposeFolderTiles; }
             it.Members = new List<Item>();
             foreach (FolderMember m in AppFolderLine.Members(it.Target))
             {
@@ -84,8 +93,20 @@ namespace MacDock
             }
             string sig = IconSource + ":" + string.Join(",", it.Members.Take(9).Select(a => a.Icon == null ? "0" : a.Icon.GetHashCode().ToString()).ToArray());
             KeyValuePair<string, Bitmap> hit;
-            if (!folderTiles.TryGetValue(it.Target, out hit) || hit.Key != sig)
-                folderTiles[it.Target] = hit = new KeyValuePair<string, Bitmap>(sig, ComposeFolder(it.Members));
+            bool had = folderTiles.TryGetValue(it.Target, out hit);
+            if (!had || hit.Key != sig)
+            {
+                Bitmap old = had ? hit.Value : null;
+                Bitmap fresh = ComposeFolder(it.Members);
+                folderTiles[it.Target] = hit = new KeyValuePair<string, Bitmap>(sig, fresh);
+                if (old != null && !ReferenceEquals(old, fresh))
+                {
+                    foreach (Item cur in items)
+                        if (cur != null && ReferenceEquals(cur.Icon, old)) cur.Icon = fresh;
+                    if (dragItem != null && ReferenceEquals(dragItem.Icon, old)) dragItem.Icon = fresh;
+                    old.Dispose();
+                }
+            }
             it.Icon = hit.Value;
         }
 
@@ -447,24 +468,26 @@ namespace MacDock
                 using (var fill = new SolidBrush(Color.FromArgb(250, 32, 34, 42)))
                 using (var rim = new Pen(Color.FromArgb(56, 255, 255, 255)))
                 { g.FillPath(fill, card); if (!GlassRim.Around(g, new RectangleF(0, 0, Width, Height), Px(18), 1f, Px(1000) / 1000f)) g.DrawPath(rim, card); }
-                var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                if (titleHot)
-                    using (GraphicsPath tp = Layered.RoundedRect(TitleRect, Px(7)))
-                    using (var b = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillPath(b, tp);
-                using (var white = new SolidBrush(Color.White))
+                using (var fmt = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 {
-                    string t = Typography.Safe(title);
-                    g.DrawStringAA(t, Typography.FontFor(Typography.Heading(), t), white, TitleRect, fmt);
-                    for (int i = 0; i < icons.Count; i++)
+                    if (titleHot)
+                        using (GraphicsPath tp = Layered.RoundedRect(TitleRect, Px(7)))
+                        using (var b = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillPath(b, tp);
+                    using (var white = new SolidBrush(Color.White))
                     {
-                        Rectangle c = Cell(i);
-                        if (i == hover && !dragging)
-                            using (GraphicsPath hp = Layered.RoundedRect(new RectangleF(c.X + Px(3), c.Y + Px(1), c.Width - Px(6), c.Height - Px(4)), Px(10)))
-                            using (var b = new SolidBrush(Color.FromArgb(34, 255, 255, 255))) g.FillPath(b, hp);
-                        if (icons[i] != null && !(dragging && i == press))
-                            g.DrawImage(icons[i], new Rectangle(c.X + (c.Width - iconPx) / 2, c.Y + Px(7), iconPx, iconPx));
-                        string s = Typography.Safe(names[i]);
-                        g.DrawStringAA(s, Typography.FontFor(Typography.Caption(), s), white, new RectangleF(c.X + Px(3), c.Y + Px(66), c.Width - Px(6), Px(20)), fmt);
+                        string t = Typography.Safe(title);
+                        g.DrawStringAA(t, Typography.FontFor(Typography.Heading(), t), white, TitleRect, fmt);
+                        for (int i = 0; i < icons.Count; i++)
+                        {
+                            Rectangle c = Cell(i);
+                            if (i == hover && !dragging)
+                                using (GraphicsPath hp = Layered.RoundedRect(new RectangleF(c.X + Px(3), c.Y + Px(1), c.Width - Px(6), c.Height - Px(4)), Px(10)))
+                                using (var b = new SolidBrush(Color.FromArgb(34, 255, 255, 255))) g.FillPath(b, hp);
+                            if (icons[i] != null && !(dragging && i == press))
+                                g.DrawImage(icons[i], new Rectangle(c.X + (c.Width - iconPx) / 2, c.Y + Px(7), iconPx, iconPx));
+                            string s = Typography.Safe(names[i]);
+                            g.DrawStringAA(s, Typography.FontFor(Typography.Caption(), s), white, new RectangleF(c.X + Px(3), c.Y + Px(66), c.Width - Px(6), Px(20)), fmt);
+                        }
                     }
                 }
             }

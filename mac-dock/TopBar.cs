@@ -247,21 +247,27 @@ namespace MacDock
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            timer.Stop();
-            vsync.Dispose();
-            if (child != null) { MenuPopup open = child; child = null; open.Close(); }
+            if (timer != null) timer.Stop();
+            if (vsync != null) { vsync.Dispose(); vsync = null; }
+            if (child != null) { MenuPopup open = child; child = null; if (!open.IsDisposed) open.Close(); }
             base.OnFormClosed(e);
             MemTrim.Soon(400);
             if (closed != null) closed();
             Action run = picked; picked = null;
-            if (run != null) System.Threading.SynchronizationContext.Current.Post(_ => { try { run(); } catch (Exception ex) { Program.Log("Menu action failed: " + ex); } }, null);
+            if (run != null)
+            {
+                System.Threading.SynchronizationContext ctx = System.Threading.SynchronizationContext.Current;
+                if (ctx != null) ctx.Post(_ => { try { run(); } catch (Exception ex) { Program.Log("Menu action failed: " + ex); } }, null);
+                else try { run(); } catch (Exception ex) { Program.Log("Menu action failed: " + ex); }
+            }
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                timer.Dispose();
+                if (timer != null) timer.Dispose();
+                if (vsync != null) { vsync.Dispose(); vsync = null; }
                 if (rowFx != null) rowFx.Dispose();
                 if (surface != null) surface.Dispose();
                 if (sliding != null) sliding.Dispose();

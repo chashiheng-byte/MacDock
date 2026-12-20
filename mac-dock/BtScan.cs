@@ -21,6 +21,7 @@ namespace MacDock
         static readonly object Gate = new object();
         static readonly Dictionary<string, object> Found = new Dictionary<string, object>();
         static readonly Dictionary<string, string> State = new Dictionary<string, string>(); // id -> "Pairing..." / "Failed"
+        static readonly List<Action> WatcherUnhooks = new List<Action>();
         static object watcher;
         static int generation;
         public static volatile int Version;
@@ -36,13 +37,14 @@ namespace MacDock
                 Found.Clear(); State.Clear();
                 Version++;
                 int mine = ++generation;
+                var unhooks = new List<Action>();
                 try
                 {
                     Type info = Rt.Winrt("Windows.Devices.Enumeration.DeviceInformation");
                     Type kind = Rt.Winrt("Windows.Devices.Enumeration.DeviceInformationKind");
                     object w = Rt.CallStatic(info, "CreateWatcher", Selector, new string[0], Enum.Parse(kind, "AssociationEndpoint"));
-                    Hook(w, "Added", (s, d) => { lock (Gate) { if (mine != generation) return; Found[(string)Rt.Get(d, "Id")] = d; Version++; } });
-                    Hook(w, "Updated", (s, u) =>
+                    unhooks.Add(Hook(w, "Added", (s, d) => { lock (Gate) { if (mine != generation) return; Found[(string)Rt.Get(d, "Id")] = d; Version++; } }));
+                    unhooks.Add(Hook(w, "Updated", (s, u) =>
                     {
                         lock (Gate)
                         {
@@ -52,12 +54,17 @@ namespace MacDock
                             Rt.Call(d, "Update", u);
                             if (before != (string)Rt.Get(d, "Name")) Version++;
                         }
-                    });
-                    Hook(w, "Removed", (s, u) => { lock (Gate) { if (mine == generation && Found.Remove((string)Rt.Get(u, "Id"))) Version++; } });
+                    }));
+                    unhooks.Add(Hook(w, "Removed", (s, u) => { lock (Gate) { if (mine == generation && Found.Remove((string)Rt.Get(u, "Id"))) Version++; } }));
                     Rt.Call(w, "Start");
                     watcher = w;
+                    WatcherUnhooks.AddRange(unhooks);
                 }
-                catch (Exception ex) { Program.Log("BT scan failed: " + (ex.InnerException ?? ex).Message); }
+                catch (Exception ex)
+                {
+                    foreach (Action u in unhooks) u();
+                    Program.Log("BT scan failed: " + (ex.InnerException ?? ex).Message);
+                }
                 return mine;
             }
         }
@@ -71,6 +78,8 @@ namespace MacDock
             if (watcher == null) return;
             Program.Log("BT scan stopped, " + Found.Values.Count(d => !string.IsNullOrWhiteSpace((string)Rt.Get(d, "Name"))) + " named of " + Found.Count + " found");
             try { Rt.Call(watcher, "Stop"); } catch { }
+            foreach (Action u in WatcherUnhooks) u();
+            WatcherUnhooks.Clear();
             watcher = null;
             Version++;
         }
@@ -95,15 +104,20 @@ namespace MacDock
                 State[id] = "Pairing..."; Version++;
             }
             string status;
+            Action unhook = null;
             try
             {
                 object custom = Rt.Get(Rt.Get(device, "Pairing"), "Custom");
-                Hook(custom, "PairingRequested", (s, a) => Answer(name, a));
+                unhook = Hook(custom, "PairingRequested", (s, a) => Answer(name, a));
                 Type kinds = Rt.Winrt("Windows.Devices.Enumeration.DevicePairingKinds");
                 status = Rt.Get(Rt.CallAsync(custom, "PairAsync", Enum.ToObject(kinds, 15)), "Status").ToString();
             }
             catch (Exception ex) { status = (ex.InnerException ?? ex).Message; }
-            BtPrompt.End();
+            finally
+            {
+                if (unhook != null) unhook();
+                BtPrompt.End();
+            }
             Program.Log("BT pair " + name + ": " + status);
             bool ok = status == "Paired" || status == "AlreadyPaired";
             lock (Gate) { if (ok) { Found.Remove(id); State.Remove(id); } else State[id] = "Failed - retry"; Version++; }
@@ -141,7 +155,7 @@ namespace MacDock
             return MacBox.Show(text, "Bluetooth Pairing", buttons, MessageBoxIcon.Information, MessageBoxDefaultButton.Button1, MessageBoxOptions.DefaultDesktopOnly) != DialogResult.No;
         }
 
-        static void Hook(object target, string name, Action<object, object> handler)
+        static Action Hook(object target, string name, Action<object, object> handler)
         {
             EventInfo ev = target.GetType().GetEvent(name);
             Type type = ev.EventHandlerType;
@@ -150,6 +164,14 @@ namespace MacDock
             Delegate add = Delegate.CreateDelegate(typeof(Func<,>).MakeGenericType(type, typeof(EventRegistrationToken)), target, ev.GetAddMethod());
             Delegate remove = Delegate.CreateDelegate(typeof(Action<EventRegistrationToken>), target, ev.GetRemoveMethod());
             typeof(WindowsRuntimeMarshal).GetMethod("AddEventHandler").MakeGenericMethod(type).Invoke(null, new object[] { add, remove, d });
+            bool removed = false;
+            return () =>
+            {
+                if (removed) return;
+                removed = true;
+                try { typeof(WindowsRuntimeMarshal).GetMethod("RemoveEventHandler").MakeGenericMethod(type).Invoke(null, new object[] { remove, d }); }
+                catch { }
+            };
         }
     }
 }

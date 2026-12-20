@@ -158,7 +158,7 @@ namespace MacDock
             l.Add(new CcTile { Id = "lock", Build = s => new[] { PanelRow.Tile("Lock Screen", "", "lock", false, false, Saver.Lock) } });
             l.Add(new CcTile { Id = "battery", Build = s => new[] { PanelRow.Tile(SystemInfo.HasBattery ? SystemInfo.BatteryPercent + "%" : "Battery", "", "battery.full", false, false, Go("battery")) } });
             AddExtraTiles(l);
-            foreach (CcTile t in l) t.Name = CcLayout.Info(t.Id).Name;
+            foreach (CcTile t in l) { CcInfo info = CcLayout.Info(t.Id); if (info != null) t.Name = info.Name; }
             return l;
         }
 
@@ -167,7 +167,7 @@ namespace MacDock
         {
             List<CcItem> cur = CcLayout.Load();
             if (!member) cur.RemoveAll(i => i.Id == id);
-            else if (!cur.Any(i => i.Id == id)) { Size s = CcLayout.Info(id).Sizes[0]; cur.Add(new CcItem(id, s.Width, s.Height)); }
+            else if (!cur.Any(i => i.Id == id)) { CcInfo info = CcLayout.Info(id); if (info != null && info.Sizes != null && info.Sizes.Length > 0) { Size s = info.Sizes[0]; cur.Add(new CcItem(id, s.Width, s.Height)); } }
             CcLayout.Save(cur);
             if (id == "shot") ScreenCapture.TileShot = member;
             else if (id == "rec") ScreenCapture.TileRec = member;
@@ -188,7 +188,9 @@ namespace MacDock
 
         public static void CcRename(string id)
         {
-            string name = CcLayout.Info(id).Name;
+            CcInfo info = CcLayout.Info(id);
+            if (info == null) return;
+            string name = info.Name;
             string n = MacBox.Input("Tile name (leave empty to reset):", "Rename tile", CcName(id) ?? name);
             if (string.IsNullOrEmpty(n)) return;
             n = n.Replace("|", " ").Replace("=", " ").Replace("\r", " ").Replace("\n", " ").Trim();
@@ -209,7 +211,11 @@ namespace MacDock
                 {
                     var st = new CcState();
                     if (id == "airplane") { st.Wifi = DeviceFeed.RadioOn("WiFi"); st.Bluetooth = DeviceFeed.RadioOn("Bluetooth"); }
-                    PanelRow r = CcCatalog.First(c => c.Id == id).Build(st)[0];
+                    CcTile tile = CcCatalog.FirstOrDefault(c => c.Id == id);
+                    if (tile == null) return;
+                    PanelRow[] built = tile.Build(st);
+                    if (built == null || built.Length == 0) return;
+                    PanelRow r = built[0];
                     Action act = id == "cast" || id == "localsend" || id == "airdrop" || id == "nightlight" || id == "accessibility" || id == "hearing" ? () => openPanel(id) : r.Click;
                     if (act == null) return;
                     DockForm dock = DockForm.Instance;
@@ -241,7 +247,8 @@ namespace MacDock
         {
             float dpi = Math.Max(1f, Dpi.Of(new Rectangle(anchor, new Size(1, 1))));
             List<CcItem> items = CcLayout.Load();
-            items.RemoveAll(i => (i.Id == "shot" && !ScreenCapture.TileShot) || (i.Id == "rec" && !ScreenCapture.TileRec));
+            items.RemoveAll(i => (i.Id == "shot" && !ScreenCapture.TileShot) || (i.Id == "rec" && !ScreenCapture.TileRec)
+                || (i.Id != "display" && i.Id != "sound" && !CcCatalog.Any(t => t.Id == i.Id)));
             int screens = Math.Max(1, Displays.Shown().Count);
             foreach (CcItem i in items) if (i.Id == "display") i.H = screens;
             int rows = CcLayout.Pack(items).Select(c => c.Bottom).DefaultIfEmpty(0).Max();
@@ -279,7 +286,8 @@ namespace MacDock
             List<DisplayInfo> screens = Displays.Shown();
             if (screens.Count == 0 && brightness >= 0) screens.Add(new DisplayInfo { Id = "internal", Internal = true, Supported = true, Percent = brightness });
             items.RemoveAll(i => (i.Id == "shot" && !ScreenCapture.TileShot) || (i.Id == "rec" && !ScreenCapture.TileRec)
-                || (i.Id == "display" && screens.Count == 0) || (i.Id == "sound" && volume < 0));
+                || (i.Id == "display" && screens.Count == 0) || (i.Id == "sound" && volume < 0)
+                || (i.Id != "display" && i.Id != "sound" && !CcCatalog.Any(t => t.Id == i.Id)));
             foreach (CcItem i in items) if (i.Id == "display") i.H = screens.Count; // one slider row per screen
 
             int W = Sx(CcLayout.Width), U = Sx(CcLayout.Unit), Step = Sx(CcLayout.Unit + CcLayout.Gap), Gap = Sx(CcLayout.Gap);
@@ -318,7 +326,10 @@ namespace MacDock
                     rows.Add(PanelRow.At(sound, x, y, w, h));
                     continue;
                 }
-                PanelRow[] built = CcCatalog.First(t => t.Id == id).Build(st);
+                CcTile tile = CcCatalog.FirstOrDefault(t => t.Id == id);
+                if (tile == null) continue;
+                PanelRow[] built = tile.Build(st);
+                if (built == null) continue;
                 for (int i = 0; i < built.Length; i++)
                 {
                     PanelRow r = built[i];
@@ -391,8 +402,10 @@ namespace MacDock
             foreach (string each in CcLayout.Bar())
             {
                 string id = each;
+                CcInfo info = CcLayout.Info(id);
+                if (info == null) continue;
                 right -= 18;
-                CcGlyphs.Draw(g, CcLayout.Info(id).Glyph, right + 9, 14, 0.7f, Color.FromArgb(240, 255, 255, 255));
+                CcGlyphs.Draw(g, info.Glyph, right + 9, 14, 0.7f, Color.FromArgb(240, 255, 255, 255));
                 if (CcEditor.Active)
                 {
                     using (var b = new SolidBrush(Color.FromArgb(235, 110, 110, 116))) g.FillEllipse(b, right - 3, 2, 10, 10);

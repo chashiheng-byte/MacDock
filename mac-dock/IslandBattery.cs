@@ -106,28 +106,31 @@ namespace MacDock
 
         void DrawBatteries(Graphics g, RectangleF pill, float y, Brush white, Brush gray, int alpha)
         {
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            DeviceBattery[] list = BatteryWatch.Devices;
-            float h = (int)(30 * Ds), w = (pill.Width - 28) / 2f;
-            if (list.Length == 0)
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var fmtFar = new StringFormat(fmt) { Alignment = StringAlignment.Far })
             {
-                g.DrawStringAA("No device is reporting a battery level", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, h), fmt);
-                return;
-            }
-            for (int i = 0; i < list.Length && i < 4; i++)
-            {
-                DeviceBattery d = list[i];
-                var r = new RectangleF(pill.Left + 12 + (i % 2) * (w + 4), pill.Top + y + (i / 2) * h, w, h - 4);
-                using (var path = Layered.RoundedRect(r, r.Height / 2f))
-                using (var fb = new SolidBrush(A(Color.FromArgb(28, 255, 255, 255), alpha)))
-                    g.FillPath(fb, path);
-                float s = r.Height - 6, cy = r.Top + r.Height / 2f;
-                Color c = d.Percent <= 20 ? Color.FromArgb(255, 69, 58) : Color.FromArgb(48, 209, 88);
-                HubArt.Ring(g, new RectangleF(r.Left + 4, r.Top + 3, s, s), 2.2f, c, d.Percent / 100.0, alpha);
-                IslandSharp.Hub(g, BatteryWatch.Glyph(d.Name), r.Left + 4 + s / 2f, cy, s / 30f, A(Color.White, alpha));
-                float tx = r.Left + s + 11, pw = 36 * Ds;
-                g.DrawStringAA(d.Name, Typography.FontFor(nameFont, d.Name), white, new RectangleF(tx, r.Top, r.Right - pw - 8 - tx, r.Height), fmt);
-                g.DrawStringAA(d.Percent + "%", nameFont, gray, new RectangleF(r.Right - pw - 8, r.Top, pw, r.Height), new StringFormat(fmt) { Alignment = StringAlignment.Far });
+                DeviceBattery[] list = BatteryWatch.Devices;
+                float h = (int)(30 * Ds), w = (pill.Width - 28) / 2f;
+                if (list.Length == 0)
+                {
+                    g.DrawStringAA("No device is reporting a battery level", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, h), fmt);
+                    return;
+                }
+                for (int i = 0; i < list.Length && i < 4; i++)
+                {
+                    DeviceBattery d = list[i];
+                    var r = new RectangleF(pill.Left + 12 + (i % 2) * (w + 4), pill.Top + y + (i / 2) * h, w, h - 4);
+                    using (var path = Layered.RoundedRect(r, r.Height / 2f))
+                    using (var fb = new SolidBrush(A(Color.FromArgb(28, 255, 255, 255), alpha)))
+                        g.FillPath(fb, path);
+                    float s = r.Height - 6, cy = r.Top + r.Height / 2f;
+                    Color c = d.Percent <= 20 ? Color.FromArgb(255, 69, 58) : Color.FromArgb(48, 209, 88);
+                    HubArt.Ring(g, new RectangleF(r.Left + 4, r.Top + 3, s, s), 2.2f, c, d.Percent / 100.0, alpha);
+                    IslandSharp.Hub(g, BatteryWatch.Glyph(d.Name), r.Left + 4 + s / 2f, cy, s / 30f, A(Color.White, alpha));
+                    float tx = r.Left + s + 11, pw = 36 * Ds;
+                    g.DrawStringAA(d.Name, Typography.FontFor(nameFont, d.Name), white, new RectangleF(tx, r.Top, r.Right - pw - 8 - tx, r.Height), fmt);
+                    g.DrawStringAA(d.Percent + "%", nameFont, gray, new RectangleF(r.Right - pw - 8, r.Top, pw, r.Height), fmtFar);
+                }
             }
         }
     }

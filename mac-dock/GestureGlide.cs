@@ -32,7 +32,7 @@ namespace MacDock
         }
 
         // Pays out everything at once, so a drop lands where the fingers left it.
-        public void Flush() { lock (gate) Pay(1); restX = restY = 0; }
+        public void Flush() { lock (gate) { Pay(1); restX = restY = 0; } }
 
         public void Clear() { lock (gate) pendingX = pendingY = restX = restY = 0; }
 
@@ -54,10 +54,28 @@ namespace MacDock
                 {
                     wake.WaitOne();
                     double last = clock.Elapsed.TotalSeconds - 0.008;
+                    int fastFlush = 0;
                     while (true)
                     {
-                        if (DwmFlush() != 0) Thread.Sleep(8);
-                        double now = clock.Elapsed.TotalSeconds, dt = Math.Min(0.05, now - last);
+                        double before = clock.Elapsed.TotalSeconds;
+                        int hr = DwmFlush();
+                        double waited = clock.Elapsed.TotalSeconds - before;
+                        if (hr != 0)
+                        {
+                            fastFlush = 0;
+                            Thread.Sleep(8);
+                        }
+                        else if (waited < 0.001)
+                        {
+                            // RDP / lock screen / DWM glitch: DwmFlush can return 0 immediately without blocking.
+                            if (++fastFlush >= 2) Thread.Sleep(8);
+                        }
+                        else
+                        {
+                            fastFlush = 0;
+                        }
+                        double now = clock.Elapsed.TotalSeconds;
+                        double dt = Math.Max(0.001, Math.Min(0.05, now - last));
                         last = now;
                         lock (gate)
                         {

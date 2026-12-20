@@ -436,7 +436,7 @@ namespace MacDock
                 // Snapshot currently running user processes once so lookups are O(1).
                 var byFullPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var byFileName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                uint me = (uint)Process.GetCurrentProcess().Id;
+                uint me = SelfPid;
                 try
                 {
                     foreach (Process p in Process.GetProcesses())
@@ -688,48 +688,105 @@ namespace MacDock
                             (t.Title != null && t.Title.IndexOf(kv.Key, StringComparison.OrdinalIgnoreCase) >= 0))
                             foreach (string a in kv.Value) aliasTargets.Add(Norm(a));
 
-                    uint me = (uint)Process.GetCurrentProcess().Id;
+                    uint me = SelfPid;
                     var targets = new List<Process>();
-                    foreach (Process p in Process.GetProcesses())
+                    Process[] allProcs = Process.GetProcesses();
+                    try
                     {
-                        bool keep = false;
-                        try
+                        for (int i = 0; i < allProcs.Length; i++)
                         {
-                            uint pid = (uint)p.Id;
-                            if (pid == me) continue;
-                            string pn = Norm(p.ProcessName);
-                            if (pn.Length == 0 || IsSystemHostProcess(pn) || pn == "csrss" || pn == "winlogon" || pn == "lsass" || pn == "dwm") continue;
-                            string pth = DockForm.ProcessPath(pid);
-                            if (!string.IsNullOrEmpty(exe) && !string.IsNullOrEmpty(pth) && string.Equals(pth, exe, StringComparison.OrdinalIgnoreCase))
-                                keep = true;
-                            else if (targetProc.Length >= 2 && pn == targetProc)
-                                keep = true;
-                            else if (aliasTargets.Contains(pn))
-                                keep = true;
+                            Process p = allProcs[i];
+                            bool keep = false;
+                            try
+                            {
+                                uint pid = (uint)p.Id;
+                                if (pid == me) continue;
+                                string pn = Norm(p.ProcessName);
+                                if (pn.Length == 0 || IsSystemHostProcess(pn) || pn == "csrss" || pn == "winlogon" || pn == "lsass" || pn == "dwm") continue;
+                                string pth = DockForm.ProcessPath(pid);
+                                if (!string.IsNullOrEmpty(exe) && !string.IsNullOrEmpty(pth) && string.Equals(pth, exe, StringComparison.OrdinalIgnoreCase))
+                                    keep = true;
+                                else if (targetProc.Length >= 2 && pn == targetProc)
+                                    keep = true;
+                                else if (aliasTargets.Contains(pn))
+                                    keep = true;
+                            }
+                            catch { }
+                            if (keep)
+                            {
+                                targets.Add(p);
+                                allProcs[i] = null;
+                            }
                         }
-                        catch { }
-                        if (keep) targets.Add(p);
-                        else { try { p.Dispose(); } catch { } }
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < allProcs.Length; i++)
+                        {
+                            if (allProcs[i] != null) { try { allProcs[i].Dispose(); } catch { } }
+                        }
                     }
 
-                    if (!force)
+                    try
                     {
-                        // Ask windows to close cleanly first so apps get a chance to flush state.
+                        if (!force)
+                        {
+                            // Graceful quit only: send CloseMainWindow / WM_CLOSE and never auto-escalate to Kill().
+                            var closedHwnds = new HashSet<IntPtr>();
+                            var fallbackPids = new HashSet<uint>();
+                            foreach (Process p in targets)
+                            {
+                                try
+                                {
+                                    uint pid = (uint)p.Id;
+                                    if (pid == me || p.HasExited) continue;
+                                    IntPtr mainHwnd = p.MainWindowHandle;
+                                    if (mainHwnd != IntPtr.Zero)
+                                    {
+                                        closedHwnds.Add(mainHwnd);
+                                        p.CloseMainWindow();
+                                    }
+                                    else
+                                    {
+                                        fallbackPids.Add(pid);
+                                    }
+                                }
+                                catch { }
+                            }
+                            if (fallbackPids.Count > 0)
+                            {
+                                EnumWindows((h, l) =>
+                                {
+                                    if (closedHwnds.Contains(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+                                    uint pid; GetWindowThreadProcessId(h, out pid);
+                                    if (pid != me && fallbackPids.Contains(pid))
+                                        Win32.PostMessage(h, WinUtil.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                                    return true;
+                                }, IntPtr.Zero);
+                            }
+                            Thread.Sleep(450);
+                        }
+                        else
+                        {
+                            // Explicit Force Quit only: terminate matched non-self processes.
+                            foreach (Process p in targets)
+                            {
+                                try
+                                {
+                                    if ((uint)p.Id != me && !p.HasExited) p.Kill();
+                                }
+                                catch { }
+                            }
+                            Thread.Sleep(250);
+                        }
+                    }
+                    finally
+                    {
                         foreach (Process p in targets)
                         {
-                            try { if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); } catch { }
+                            try { p.Dispose(); } catch { }
                         }
-                        Thread.Sleep(450);
                     }
-
-                    // Tray-resident apps (Weixin, Clash Verge, WeGame, etc.) hide to tray on WM_CLOSE instead of exiting,
-                    // so explicitly terminate remaining processes when the user chose Quit / Force Quit from the tray menu.
-                    foreach (Process p in targets)
-                    {
-                        try { if (!p.HasExited) p.Kill(); } catch { }
-                        finally { try { p.Dispose(); } catch { } }
-                    }
-                    Thread.Sleep(250);
                     lastScanUtc = DateTime.MinValue;
                     lastSignature = "";
                     Scan(null);
@@ -819,7 +876,7 @@ namespace MacDock
 
             // Skip generic host runtimes whose executable icon rarely matches the tray app.
             var generic = new HashSet<string> { "explorer", "applicationframehost", "textinputhost", "svchost", "rundll32", "dllhost", "python", "pythonw", "javaw", "java", "node", "electron", "conhost", "cmd", "powershell", "pwsh", "wscript", "cscript" };
-            uint me = (uint)Process.GetCurrentProcess().Id;
+            uint me = SelfPid;
 
             string bestPath = null;
             int bestScore = 0;
@@ -1252,10 +1309,11 @@ namespace MacDock
             catch { return false; }
         }
 
+        static readonly uint SelfPid = GetSelfPid();
+        static uint GetSelfPid() { using (Process cur = Process.GetCurrentProcess()) return (uint)cur.Id; }
+
         [DllImport("user32")] static extern bool EnumWindows(EnumProcCb p, IntPtr l);
         [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
-        [DllImport("user32")] static extern int GetWindowTextLength(IntPtr h);
-        [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder sb, int n);
         [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
         [DllImport("user32")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
         delegate bool EnumProcCb(IntPtr h, IntPtr l);
@@ -1266,12 +1324,12 @@ namespace MacDock
         static List<IntPtr> TopWindows()
         {
             var list = new List<IntPtr>();
-            uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            uint me = SelfPid;
             EnumWindows((h, l) =>
             {
                 if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
                 if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
-                if (GetWindowTextLength(h) == 0) return true;
+                if (WinUtil.TitleOf(h).Length == 0) return true;
                 uint pid; GetWindowThreadProcessId(h, out pid); if (pid == me) return true;
                 list.Add(h); return true;
             }, IntPtr.Zero);
@@ -1301,7 +1359,7 @@ namespace MacDock
                         (t.Title != null && t.Title.IndexOf(kv.Key, StringComparison.OrdinalIgnoreCase) >= 0))
                         foreach (string a in kv.Value) aliasTargets.Add(Norm(a));
                 if (string.IsNullOrEmpty(exeTarget) && aliasTargets.Count == 0 && key.Length < 2) return IntPtr.Zero;
-                uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                uint me = SelfPid;
                 IntPtr best = IntPtr.Zero; int bestScore = 0;
                 var names = new Dictionary<uint, string>();
                 var paths = new Dictionary<uint, string>();
@@ -1309,13 +1367,12 @@ namespace MacDock
                 {
                     if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true; // owned popups
                     if ((GetWindowLong(h, -20) & 0x80) != 0) return true;                   // tool windows
-                    int n = GetWindowTextLength(h); if (n == 0) return true;
+                    string rawTitle = WinUtil.TitleOf(h); if (rawTitle.Length == 0) return true;
                     uint pid; GetWindowThreadProcessId(h, out pid); if (pid == me) return true;
-                    var sb = new System.Text.StringBuilder(n + 1); GetWindowText(h, sb, n + 1);
-                    string title = Norm(sb.ToString()), pn, pth;
+                    string title = Norm(rawTitle), pn, pth;
                     if (!names.TryGetValue(pid, out pn))
                     {
-                        try { pn = Norm(System.Diagnostics.Process.GetProcessById((int)pid).ProcessName); } catch { pn = ""; }
+                        try { using (Process proc = System.Diagnostics.Process.GetProcessById((int)pid)) pn = Norm(proc.ProcessName); } catch { pn = ""; }
                         names[pid] = pn;
                     }
                     if (pn == "explorer" || pn == "applicationframehost" || pn == "textinputhost") return true;
@@ -1424,11 +1481,8 @@ namespace MacDock
                 || cls == "Message" || cls == "WorkerW" || cls == "Progman")
                 return false;
 
-            int len = GetWindowTextLength(h);
-            if (len <= 0) return false;
-            var titleSb = new System.Text.StringBuilder(Math.Min(len + 1, 256));
-            GetWindowText(h, titleSb, titleSb.Capacity);
-            string title = titleSb.ToString();
+            string title = WinUtil.TitleOf(h);
+            if (title.Length == 0) return false;
             if (title == "MS_WebcheckMonitor" || title == "Default IME" || title == "M"
                 || title.StartsWith("GDI+ Window", StringComparison.OrdinalIgnoreCase)
                 || title.StartsWith("BroadcastEventWindow", StringComparison.OrdinalIgnoreCase))
@@ -1514,7 +1568,7 @@ namespace MacDock
                     Win32.RECT wr;
                     if (!GetWindowRect(h, out wr)) return true;
                     int ww = wr.Right - wr.Left, wh = wr.Bottom - wr.Top;
-                    if (IsWindowVisible(h) && GetWindowTextLength(h) > 0)
+                    if (IsWindowVisible(h) && WinUtil.TitleOf(h).Length > 0)
                     {
                         if (NativeMethods.IsIconic(h))
                         {

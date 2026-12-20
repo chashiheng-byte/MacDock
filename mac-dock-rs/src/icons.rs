@@ -93,11 +93,11 @@ fn resolve_lnk(path: &str) -> Option<String> {
 
 /// Package folders change version on every update (Claude_4.4212... -> Claude_4.4300...): find the live one.
 fn resolve_versioned(path: &str) -> Option<String> {
-    let low = path.to_lowercase();
+    let low = path.to_ascii_lowercase();
     let marker = format!("{0}windowsapps{0}", '\u{5c}');
     let i = low.find(&marker)?;
-    let root = &path[..i + marker.len()];
-    let rest = &path[root.len()..];
+    let root = path.get(..i + marker.len())?;
+    let rest = path.get(root.len()..)?;
     let (pkg, tail) = rest.split_once(char::from(92u8))?;
     let prefix = pkg.split('_').next()?.to_lowercase() + "_";
     let mut best: Option<String> = None;
@@ -138,12 +138,18 @@ fn shell_pixels(target: &str) -> Option<Pixels> {
         }
     }
     // a pinned install path that moved (per-machine <-> per-user, x86 <-> x64): look for the same relative path
-    if !t.to_lowercase().starts_with("shell:") && !std::path::Path::new(&t).exists() {
-        let low = t.to_lowercase();
+    if !t.to_ascii_lowercase().starts_with("shell:") && !std::path::Path::new(&t).exists() {
+        let low = t.to_ascii_lowercase();
         let sep = char::from(92u8);
-        let pf = std::env::var("ProgramFiles").unwrap_or_default().to_lowercase();
-        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default().to_lowercase();
-        let rel = if !pf.is_empty() && low.starts_with(&pf) { Some(t[pf.len()..].trim_start_matches(sep).to_string()) } else if !pf86.is_empty() && low.starts_with(&pf86) { Some(t[pf86.len()..].trim_start_matches(sep).to_string()) } else { None };
+        let pf = std::env::var("ProgramFiles").unwrap_or_default().to_ascii_lowercase();
+        let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default().to_ascii_lowercase();
+        let rel = if !pf.is_empty() && low.starts_with(&pf) {
+            t.get(pf.len()..).map(|s| s.trim_start_matches(sep).to_string())
+        } else if !pf86.is_empty() && low.starts_with(&pf86) {
+            t.get(pf86.len()..).map(|s| s.trim_start_matches(sep).to_string())
+        } else {
+            None
+        };
         if let Some(rel) = rel {
             let local = std::env::var("USERPROFILE").map(|u| format!("{0}{1}AppData{1}Local", u, sep)).unwrap_or_default();
             for base in [std::env::var("ProgramFiles").unwrap_or_default(), std::env::var("ProgramFiles(x86)").unwrap_or_default(), local] {
@@ -532,30 +538,7 @@ pub fn fetch_site_icon(target: String, notify: isize) {
         let mut cands: Vec<String> = vec![];
         if let Ok(mut r) = ureq::get(&target).call() {
             if let Ok(html) = r.body_mut().with_config().limit(600 * 1024).read_to_string() {
-                let low = html.to_lowercase();
-                let mut best_touch: Option<String> = None;
-                let mut best_icon: Option<String> = None;
-                let mut from = 0;
-                while let Some(i) = low[from..].find("<link") {
-                    let s = from + i;
-                    let e = low[s..].find('>').map(|x| s + x).unwrap_or(low.len());
-                    let tag = &html[s..e];
-                    let tl = &low[s..e];
-                    if let Some(hp) = tl.find("href=") {
-                        let q = tag.as_bytes().get(hp + 5).copied().unwrap_or(b'"');
-                        let rest = &tag[hp + 6..];
-                        let href = rest.split(q as char).next().unwrap_or("").to_string();
-                        if !href.is_empty() {
-                            if tl.contains("apple-touch-icon") && best_touch.is_none() {
-                                best_touch = Some(href);
-                            } else if tl.contains("rel=\"icon\"") || tl.contains("rel=\"shortcut icon\"") || tl.contains("rel='icon'") {
-                                if best_icon.is_none() { best_icon = Some(href); }
-                            }
-                        }
-                    }
-                    from = e;
-                }
-                for h in [best_touch, best_icon].into_iter().flatten() {
+                for h in extract_site_icon_hrefs(&html) {
                     let url = if h.starts_with("http") { h } else if h.starts_with("//") { format!("{}:{}", scheme, h) } else if h.starts_with('/') { format!("{}{}", base, h) } else { format!("{}/{}", base, h) };
                     cands.push(url);
                 }
@@ -582,4 +565,84 @@ pub fn fetch_site_icon(target: String, notify: isize) {
             let _ = std::fs::remove_file(&out);
         }
     });
+}
+
+fn extract_href_attr(tag: &str, tl: &str) -> Option<String> {
+    let mut pos = 0;
+    while let Some(rel) = tl.get(pos..)?.find("href") {
+        let start = pos + rel;
+        let prev_ok = start == 0
+            || tl.as_bytes().get(start - 1).map(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'<').unwrap_or(false);
+        let after_name = tag.get(start + 4..)?;
+        let trimmed = after_name.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        if prev_ok {
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let val = after_eq.trim_start_matches(|c: char| c.is_ascii_whitespace());
+                if val.is_empty() {
+                    return None;
+                }
+                let href = if let Some(inner) = val.strip_prefix('"') {
+                    inner.split('"').next().unwrap_or("")
+                } else if let Some(inner) = val.strip_prefix('\'') {
+                    inner.split('\'').next().unwrap_or("")
+                } else {
+                    val.split(|c: char| c.is_ascii_whitespace() || c == '>' || c == '"' || c == '\'').next().unwrap_or("")
+                };
+                let href = href.trim();
+                return if href.is_empty() { None } else { Some(href.to_string()) };
+            }
+        }
+        pos = start + 4;
+    }
+    None
+}
+
+fn extract_site_icon_hrefs(html: &str) -> Vec<String> {
+    let low = html.to_ascii_lowercase();
+    let mut best_touch: Option<String> = None;
+    let mut best_icon: Option<String> = None;
+    let mut from = 0;
+    while let Some(i) = low.get(from..).and_then(|s| s.find("<link")) {
+        let s = from + i;
+        let e = low.get(s..).and_then(|rest| rest.find('>')).map(|x| s + x).unwrap_or(low.len());
+        let (Some(tag), Some(tl)) = (html.get(s..e), low.get(s..e)) else {
+            break;
+        };
+        if let Some(href) = extract_href_attr(tag, tl) {
+            if tl.contains("apple-touch-icon") && best_touch.is_none() {
+                best_touch = Some(href);
+            } else if (tl.contains("rel=\"icon\"")
+                || tl.contains("rel=\"shortcut icon\"")
+                || tl.contains("rel='icon'")
+                || tl.contains("rel='shortcut icon'")
+                || tl.contains("rel=icon"))
+                && best_icon.is_none()
+            {
+                best_icon = Some(href);
+            }
+        }
+        from = if e < low.len() { e + 1 } else { low.len() };
+    }
+    [best_touch, best_icon].into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_icons_handles_unicode_and_malformed_href() {
+        // 含长度会随 Unicode lowercase 变化的 'İ'，不得越界或落在非 UTF-8 边界
+        let html = "<title>İstanbul İİİ</title><LINK rel=\"apple-touch-icon\" HREF=\"/touch.png\"><link rel='icon' href=/fav.ico>";
+        assert_eq!(extract_site_icon_hrefs(html), vec!["/touch.png", "/fav.ico"]);
+
+        // 空 href=>、无引号中文 href、未闭合标签均不得 panic
+        let malformed = "<link rel=\"icon\" href=><link rel=\"icon\" href=中文.png><link rel=\"icon\" href=\"/tail.png\"";
+        assert_eq!(extract_site_icon_hrefs(malformed), vec!["中文.png"]);
+    }
+
+    #[test]
+    fn resolve_versioned_handles_unicode_prefix_without_panic() {
+        let _ = resolve_versioned("İ:\\Program Files\\WindowsApps\\Pkg_1.0_x64__abc\\app.exe");
+    }
 }

@@ -323,7 +323,11 @@ namespace MacDock
                 if (sky) WxArt.FillSky(g, p, r, WeatherFeed.Data, 255);
             }
             Rim(g, r, PanelRadius);
-            if (i.Type != "photos" && i.Type != "stickies" && i.Type != "applemusic" && !sky) Title(g, Array.Find(Types, t => t[0] == i.Type)[1]);
+            if (i.Type != "photos" && i.Type != "stickies" && i.Type != "applemusic" && !sky)
+            {
+                string[] meta = Array.Find(Types, t => t[0] == i.Type);
+                if (meta != null && meta.Length > 1) Title(g, meta[1]);
+            }
             if (!DetailMine(g, i, hits))
             switch (i.Type)
             {
@@ -449,25 +453,37 @@ namespace MacDock
 
         static void WeatherView(Graphics g, RectangleF r, WxData d)
         {
+            if (d == null) return;
             Color white = Color.White, soft = Color.FromArgb(200, 255, 255, 255);
             T(g, d.Place, 22, true, white, 28, 18, 360, 28);
             T(g, Deg(d.Temp), 72, false, white, 24, 48, 220, 84);
             WxArt.Icon(g, d.Code, d.Day, 450, 60, 1.8f, 255);
             T(g, WxArt.Condition(d.Code), 16, true, white, 240, 90, 252, 22, StringAlignment.Far);
-            if (d.DMax.Length == 0) return;
+            if (d.DMax == null || d.DMin == null || d.DMax.Length == 0 || d.DMin.Length == 0) return;
             T(g, "H:" + Deg(d.DMax[0]) + "  L:" + Deg(d.DMin[0]), 15, false, soft, 240, 114, 252, 20, StringAlignment.Far);
             DateTime now = DateTime.UtcNow.AddSeconds(d.Offset);
-            int first = 0;
-            while (first + 1 < d.HTime.Length && WeatherFeed.At(d.HTime[first + 1]) <= now) first++;
-            for (int n = 0; n < Math.Min(9, d.HTime.Length - first); n++)
+            int hourlyCount = (d.HTime != null && d.HCode != null && d.HDay != null && d.HTemp != null)
+                ? Math.Min(Math.Min(d.HTime.Length, d.HCode.Length), Math.Min(d.HDay.Length, d.HTemp.Length))
+                : 0;
+            if (hourlyCount > 0)
             {
-                int k = first + n; float x = 22 + n * 53;
-                T(g, n == 0 ? "Now" : WeatherFeed.Hour(WeatherFeed.At(d.HTime[k])), 12, true, soft, x - 4, 152, 60, 17, StringAlignment.Center);
-                WxArt.Icon(g, d.HCode[k], d.HDay[k] > 0, x + 26, 190, 1, 255);
-                T(g, Deg(d.HTemp[k]), 15, true, white, x, 208, 52, 20, StringAlignment.Center);
+                int first = 0;
+                while (first + 1 < hourlyCount && WeatherFeed.At(d.HTime[first + 1]) <= now) first++;
+                int hours = Math.Min(9, hourlyCount - first);
+                for (int n = 0; n < hours; n++)
+                {
+                    int k = first + n; float x = 22 + n * 53;
+                    T(g, n == 0 ? "Now" : WeatherFeed.Hour(WeatherFeed.At(d.HTime[k])), 12, true, soft, x - 4, 152, 60, 17, StringAlignment.Center);
+                    WxArt.Icon(g, d.HCode[k], d.HDay[k] > 0, x + 26, 190, 1, 255);
+                    T(g, Deg(d.HTemp[k]), 15, true, white, x, 208, 52, 20, StringAlignment.Center);
+                }
             }
             using (var pen = new Pen(Color.FromArgb(60, 255, 255, 255))) g.DrawLine(pen, 28, 240, r.Width - 28, 240);
-            int days = Math.Min(7, Math.Min(d.DTime.Length, d.DMax.Length));
+            int dailyCount = (d.DTime != null && d.DCode != null && d.DMin != null && d.DMax != null)
+                ? Math.Min(Math.Min(d.DTime.Length, d.DCode.Length), Math.Min(d.DMin.Length, d.DMax.Length))
+                : 0;
+            int days = Math.Min(7, dailyCount);
+            if (days <= 0) return;
             double lo = d.DMin.Take(days).Min(), hi = d.DMax.Take(days).Max(), span = Math.Max(1, hi - lo);
             for (int n = 0; n < days; n++)
             {

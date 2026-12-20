@@ -17,6 +17,26 @@ const RESTORE_MS: f64 = 420.0;
 const DELAY: f64 = 0.44;
 const FADE_FROM: f64 = 0.90;
 
+static HIDDEN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static HIDDEN_STYLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// 线程安全地还原被 Genie 临时设为透明（LWA_ALPHA=0）的窗口，供正常退出、崩溃和 watchdog 清理调用。
+pub fn restore_hidden_window() {
+    let w = HIDDEN_HWND.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if w == 0 {
+        return;
+    }
+    let style = HIDDEN_STYLE.load(std::sync::atomic::Ordering::Acquire);
+    unsafe {
+        if !IsWindow(Some(hw(w))).as_bool() {
+            return;
+        }
+        let _ = SetLayeredWindowAttributes(hw(w), windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+        SetWindowLongPtrW(hw(w), GWL_EXSTYLE, style);
+        let _ = RedrawWindow(Some(hw(w)), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+    }
+}
+
 pub struct Genie {
     hwnd: HWND,
     scr: RECT,
@@ -201,7 +221,7 @@ impl Genie {
     }
 
     pub fn cancel(&mut self) {
-        if !self.running && self.thumbs.is_empty() {
+        if !self.running && self.thumbs.is_empty() && self.hidden_window == 0 {
             return;
         }
         crate::clock::stop(crate::clock::GENIE);
@@ -212,7 +232,9 @@ impl Genie {
                 let _ = DwmUnregisterThumbnail(t);
             }
         }
-        win::hide(self.hwnd);
+        if !self.hwnd.is_invalid() {
+            win::hide(self.hwnd);
+        }
     }
 
     pub fn tick(&mut self) {
@@ -247,23 +269,33 @@ impl Genie {
                 return; // already layered: leave it alone
             }
             self.hidden_style = ex;
+            HIDDEN_STYLE.store(ex, std::sync::atomic::Ordering::Release);
             SetWindowLongPtrW(hw(w), GWL_EXSTYLE, ex | 0x80000);
             let _ = SetLayeredWindowAttributes(hw(w), windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA);
             self.hidden_window = w;
+            HIDDEN_HWND.store(w, std::sync::atomic::Ordering::Release);
         }
     }
     fn show_real(&mut self) {
         let w = std::mem::take(&mut self.hidden_window);
         if w == 0 {
+            restore_hidden_window();
             return;
         }
+        // 与 HIDDEN_HWND 原子同步：若已由 restore_hidden_window() 还原（prev == 0），避免二次覆盖样式
+        let prev = HIDDEN_HWND.swap(0, std::sync::atomic::Ordering::AcqRel);
+        if prev == 0 {
+            return;
+        }
+        let target = prev;
+        let style = if prev == w { self.hidden_style } else { HIDDEN_STYLE.load(std::sync::atomic::Ordering::Acquire) };
         unsafe {
-            if !IsWindow(Some(hw(w))).as_bool() {
+            if !IsWindow(Some(hw(target))).as_bool() {
                 return;
             }
-            let _ = SetLayeredWindowAttributes(hw(w), windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
-            SetWindowLongPtrW(hw(w), GWL_EXSTYLE, self.hidden_style);
-            let _ = RedrawWindow(Some(hw(w)), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
+            let _ = SetLayeredWindowAttributes(hw(target), windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+            SetWindowLongPtrW(hw(target), GWL_EXSTYLE, style);
+            let _ = RedrawWindow(Some(hw(target)), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME | RDW_UPDATENOW);
         }
     }
 
@@ -352,5 +384,11 @@ pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             LRESULT(1)
         }
         _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+impl Drop for Genie {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }

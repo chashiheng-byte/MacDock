@@ -156,14 +156,48 @@ namespace MacDock
 
         // A phone has no speaker or keyboard services to switch on: it is the music source and this PC the speaker.
         // The link stays up while the playback connection object is held.
-        static readonly Dictionary<ulong, Windows.Media.Audio.AudioPlaybackConnection> phones = new Dictionary<ulong, Windows.Media.Audio.AudioPlaybackConnection>();
+        sealed class HeldPhone
+        {
+            public Windows.Media.Audio.AudioPlaybackConnection Connection;
+            public Windows.Foundation.TypedEventHandler<Windows.Media.Audio.AudioPlaybackConnection, object> Handler;
+        }
+
+        static readonly Dictionary<ulong, HeldPhone> phones = new Dictionary<ulong, HeldPhone>();
+
+        static void DisposeHeldPhone(HeldPhone held)
+        {
+            if (held == null || held.Connection == null) return;
+            if (held.Handler != null)
+            {
+                try { held.Connection.StateChanged -= held.Handler; } catch { }
+            }
+            try { held.Connection.Dispose(); } catch { }
+        }
+
+        static void ReleasePhone(ulong address, Windows.Media.Audio.AudioPlaybackConnection expected)
+        {
+            HeldPhone held = null;
+            lock (phones)
+            {
+                HeldPhone existing;
+                if (!phones.TryGetValue(address, out existing)) return;
+                if (expected != null && (existing == null || !ReferenceEquals(existing.Connection, expected))) return;
+                phones.Remove(address);
+                held = existing;
+            }
+            DisposeHeldPhone(held);
+        }
 
         static bool SetPhone(ref DEVICE_INFO d, bool connect)
         {
             lock (phones)
             {
-                Windows.Media.Audio.AudioPlaybackConnection held;
-                if (phones.TryGetValue(d.Address, out held)) { held.Dispose(); phones.Remove(d.Address); }
+                HeldPhone held;
+                if (phones.TryGetValue(d.Address, out held))
+                {
+                    phones.Remove(d.Address);
+                    DisposeHeldPhone(held);
+                }
                 foreach (string sv in new[] { "0000110a", "0000111f" }) // A2DP source, Handsfree audio gateway
                 {
                     Guid g = new Guid(sv + "-0000-1000-8000-00805f9b34fb");
@@ -173,7 +207,8 @@ namespace MacDock
                     Program.Log("BT phone " + sv + " on: " + BluetoothSetServiceState(IntPtr.Zero, ref d, ref g, 1));
                 }
                 if (!connect) return true;
-                string address = d.Address.ToString("X12"), name = d.szName;
+                ulong addr = d.Address;
+                string address = addr.ToString("X12"), name = d.szName;
                 for (int attempt = 0; attempt < 5; attempt++) // the audio device appears a moment after the service is on
                 {
                     var found = WinRt.Wait(Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(Windows.Media.Audio.AudioPlaybackConnection.GetDeviceSelector()));
@@ -182,12 +217,37 @@ namespace MacDock
                     {
                         var c = Windows.Media.Audio.AudioPlaybackConnection.TryCreateFromId(match.Id);
                         if (c == null) break;
-                        c.Start();
-                        var result = c.Open();
-                        Program.Log("BT phone audio: " + result.Status);
-                        if (result.Status != Windows.Media.Audio.AudioPlaybackConnectionOpenResultStatus.Success) { c.Dispose(); return false; }
-                        phones[d.Address] = c;
-                        return true;
+                        HeldPhone entry = null;
+                        bool kept = false;
+                        try
+                        {
+                            Windows.Foundation.TypedEventHandler<Windows.Media.Audio.AudioPlaybackConnection, object> onStateChanged = (sender, args) =>
+                            {
+                                try
+                                {
+                                    if (sender != null && sender.State == Windows.Media.Audio.AudioPlaybackConnectionState.Closed)
+                                        ReleasePhone(addr, sender);
+                                }
+                                catch { }
+                            };
+                            c.StateChanged += onStateChanged;
+                            entry = new HeldPhone { Connection = c, Handler = onStateChanged };
+                            c.Start();
+                            var result = c.Open();
+                            Program.Log("BT phone audio: " + result.Status);
+                            if (result.Status != Windows.Media.Audio.AudioPlaybackConnectionOpenResultStatus.Success) return false;
+                            phones[addr] = entry;
+                            kept = true;
+                            return true;
+                        }
+                        finally
+                        {
+                            if (!kept)
+                            {
+                                if (entry != null) DisposeHeldPhone(entry);
+                                else try { c.Dispose(); } catch { }
+                            }
+                        }
                     }
                     System.Threading.Thread.Sleep(1000);
                 }
@@ -198,6 +258,7 @@ namespace MacDock
 
         public static bool SetConnected(ulong address, bool connect)
         {
+            if (!connect) ReleasePhone(address, null);
             try
             {
                 foreach (DEVICE_INFO dev in Enumerate())
@@ -303,24 +364,59 @@ namespace MacDock
         [ThreadStatic] static string endpointId;
         [ThreadStatic] static int checkedAt;
 
+        static void ReleaseCom(object obj)
+        {
+            if (obj != null && Marshal.IsComObject(obj))
+            {
+                try { Marshal.ReleaseComObject(obj); } catch { }
+            }
+        }
+
+        static void ResetEndpoint()
+        {
+            IAudioEndpointVolume old = endpoint;
+            endpoint = null;
+            endpointId = null;
+            ReleaseCom(old);
+        }
+
         static IAudioEndpointVolume Endpoint()
         {
-            if (endpoint != null && unchecked(Environment.TickCount - checkedAt) < 1000) return endpoint;
+            if (endpoint != null && (uint)unchecked(Environment.TickCount - checkedAt) < 1000u) return endpoint;
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice device = null;
+            object activated = null;
             try
             {
-                var enumerator = (IMMDeviceEnumerator)CoreAudio.NewEnumerator();
-                IMMDevice device;
+                enumerator = (IMMDeviceEnumerator)CoreAudio.NewEnumerator();
                 string id;
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device.GetId(out id) != 0) return endpoint = null;
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) != 0 || device == null || device.GetId(out id) != 0)
+                {
+                    ResetEndpoint();
+                    return null;
+                }
                 checkedAt = Environment.TickCount;
                 if (endpoint != null && id == endpointId) return endpoint;
                 Guid iid = typeof(IAudioEndpointVolume).GUID;
-                object o;
-                if (device.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return endpoint = null;
-                endpoint = (IAudioEndpointVolume)o;
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out activated) != 0 || activated == null)
+                {
+                    ResetEndpoint();
+                    return null;
+                }
+                IAudioEndpointVolume next = (IAudioEndpointVolume)activated;
+                activated = null; // ownership transferred to endpoint
+                IAudioEndpointVolume prev = endpoint;
+                endpoint = next;
                 endpointId = id;
+                if (prev != null) ReleaseCom(prev);
             }
-            catch (Exception ex) { endpoint = null; Program.Log(ex); }
+            catch (Exception ex) { ResetEndpoint(); Program.Log(ex); }
+            finally
+            {
+                ReleaseCom(activated);
+                ReleaseCom(device);
+                ReleaseCom(enumerator);
+            }
             return endpoint;
         }
 
@@ -329,42 +425,68 @@ namespace MacDock
         {
             defaultId = null;
             var list = new List<KeyValuePair<string, string>>();
+            IMMDeviceEnumerator enumerator = null;
+            IMMDevice defaultDevice = null;
+            IMMDeviceCollection all = null;
             try
             {
-                var enumerator = (IMMDeviceEnumerator)CoreAudio.NewEnumerator();
-                IMMDevice device;
-                if (enumerator.GetDefaultAudioEndpoint(0, 1, out device) == 0) device.GetId(out defaultId);
-                IMMDeviceCollection all;
+                enumerator = (IMMDeviceEnumerator)CoreAudio.NewEnumerator();
+                if (enumerator.GetDefaultAudioEndpoint(0, 1, out defaultDevice) == 0 && defaultDevice != null)
+                    defaultDevice.GetId(out defaultId);
                 int count;
-                if (enumerator.EnumAudioEndpoints(0, 1, out all) != 0 || all.GetCount(out count) != 0) return list;
+                if (enumerator.EnumAudioEndpoints(0, 1, out all) != 0 || all == null || all.GetCount(out count) != 0) return list;
+                var key = new PROPERTYKEY { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 }; // friendly name
                 for (int i = 0; i < count; i++)
                 {
-                    string id, name = null;
-                    IPropertyStore store;
-                    if (all.Item(i, out device) != 0 || device.GetId(out id) != 0) continue;
-                    var key = new PROPERTYKEY { fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), pid = 14 }; // friendly name
-                    PROPVARIANT v;
-                    if (device.OpenPropertyStore(0, out store) == 0 && store.GetValue(ref key, out v) == 0)
+                    IMMDevice device = null;
+                    IPropertyStore store = null;
+                    try
                     {
-                        if (v.vt == 31) name = Marshal.PtrToStringUni(v.p1);
-                        PropVariantClear(ref v);
+                        string id, name = null;
+                        if (all.Item(i, out device) != 0 || device == null || device.GetId(out id) != 0) continue;
+                        if (device.OpenPropertyStore(0, out store) == 0 && store != null)
+                        {
+                            PROPVARIANT v;
+                            if (store.GetValue(ref key, out v) == 0)
+                            {
+                                try
+                                {
+                                    if (v.vt == 31) name = Marshal.PtrToStringUni(v.p1);
+                                }
+                                finally { PropVariantClear(ref v); }
+                            }
+                        }
+                        list.Add(new KeyValuePair<string, string>(id, name ?? "Output device"));
                     }
-                    list.Add(new KeyValuePair<string, string>(id, name ?? "Output device"));
+                    finally
+                    {
+                        ReleaseCom(store);
+                        ReleaseCom(device);
+                    }
                 }
             }
             catch { }
+            finally
+            {
+                ReleaseCom(all);
+                ReleaseCom(defaultDevice);
+                ReleaseCom(enumerator);
+            }
             return list;
         }
 
         public static void SetDefault(string deviceId)
         {
+            object policyObj = null;
             try
             {
-                var policy = (IPolicyConfig)new PolicyConfigCom();
+                policyObj = new PolicyConfigCom();
+                var policy = (IPolicyConfig)policyObj;
                 for (int role = 0; role < 3; role++) policy.SetDefaultEndpoint(deviceId, role);
                 checkedAt = unchecked(Environment.TickCount - 1000);
             }
             catch { }
+            finally { ReleaseCom(policyObj); }
         }
 
         // 0..1, or -1 if there is no output device.
@@ -378,7 +500,7 @@ namespace MacDock
                     float level;
                     if (e != null && e.GetMasterVolumeLevelScalar(out level) == 0) return level;
                 }
-                catch (Exception ex) { endpoint = null; Program.Log(ex); }
+                catch (Exception ex) { ResetEndpoint(); Program.Log(ex); }
                 return -1;
             }
             set
@@ -389,7 +511,7 @@ namespace MacDock
                     Guid none = Guid.Empty;
                     if (e != null) e.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(1, value)), ref none);
                 }
-                catch (Exception ex) { endpoint = null; Program.Log(ex); }
+                catch (Exception ex) { ResetEndpoint(); Program.Log(ex); }
             }
         }
 
@@ -406,21 +528,45 @@ namespace MacDock
                 if (Writing) return;
                 Writing = true;
             }
-            System.Threading.Tasks.Task.Run(() =>
+            bool started = false;
+            try
             {
-                while (true)
+                System.Threading.Tasks.Task.Run(() =>
                 {
-                    float v;
-                    lock (latestGate)
+                    bool done = false;
+                    try
                     {
-                        v = latest;
-                        latest = -1;
-                        if (v < 0) { Writing = false; return; }
+                        while (true)
+                        {
+                            float v;
+                            lock (latestGate)
+                            {
+                                v = latest;
+                                latest = -1;
+                                if (v < 0) { Writing = false; done = true; return; }
+                            }
+                            Volume = v;
+                            if (v > 0 && Muted) Muted = false;
+                        }
                     }
-                    Volume = v;
-                    if (v > 0 && Muted) Muted = false;
+                    catch (Exception ex) { Program.Log(ex); }
+                    finally
+                    {
+                        if (!done)
+                        {
+                            lock (latestGate) { Writing = false; }
+                        }
+                    }
+                });
+                started = true;
+            }
+            finally
+            {
+                if (!started)
+                {
+                    lock (latestGate) { Writing = false; }
                 }
-            });
+            }
         }
 
         public static bool Muted
@@ -433,7 +579,7 @@ namespace MacDock
                     bool m;
                     if (e != null && e.GetMute(out m) == 0) return m;
                 }
-                catch (Exception ex) { endpoint = null; Program.Log(ex); }
+                catch (Exception ex) { ResetEndpoint(); Program.Log(ex); }
                 return false;
             }
             set
@@ -444,7 +590,7 @@ namespace MacDock
                     Guid none = Guid.Empty;
                     if (e != null) e.SetMute(value, ref none);
                 }
-                catch (Exception ex) { endpoint = null; Program.Log(ex); }
+                catch (Exception ex) { ResetEndpoint(); Program.Log(ex); }
             }
         }
     }

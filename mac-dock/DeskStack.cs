@@ -65,38 +65,57 @@ namespace MacDock
         public static void Unstack(DeskWindow w, bool all)
         {
             DeskItem h = w.Item;
-            if (h.Cards == null) return;
-            Bitmap before = new Bitmap(w.Picture); // the card on top as it is now
-            string front = h.Face().Id;
-            var arrived = new List<DeskWindow>();
-            var leaving = all ? h.Cards.Skip(1).ToList() : new List<DeskItem> { h.Face() };
-            foreach (DeskItem c in leaving) h.Cards.Remove(c);
-            h.Front = 0;
+            if (h.Cards == null || h.Cards.Count == 0) return;
             if (h.Cards.Count == 1)
             {
-                DeskItem last = h.Cards[0];
-                h.Id = last.Id; h.Type = last.Type; h.Data = last.Data; h.Cards = null; h.Smart = false;
+                DeskItem only = h.Cards[0];
+                h.Id = only.Id; h.Type = only.Type; h.Data = only.Data; h.Cards = null; h.Front = 0; h.Smart = false;
+                Save();
+                w.Refresh(true);
+                return;
             }
-            foreach (DeskItem c in leaving)
+            h.Front = Math.Max(0, Math.Min(h.Cards.Count - 1, h.Front));
+            Bitmap before = new Bitmap(w.Picture); // the card on top as it is now
+            try
             {
-                c.Size = h.Size; c.Screen = h.Screen; c.Monitor = h.Monitor;
-                file.Widgets.Add(c);
-                FirstFree(c, ScreenOf(c));
-                arrived.Add(OpenHeld(c)); // drawn at its new place, not yet shown
+                DeskItem topCard = h.Face();
+                string front = topCard.Id;
+                var arrived = new List<DeskWindow>();
+                var leaving = all ? h.Cards.Skip(1).ToList() : new List<DeskItem> { topCard };
+                foreach (DeskItem c in leaving) h.Cards.Remove(c);
+                if (h.Cards.Count == 0 && leaving.Count > 0)
+                {
+                    DeskItem keep = leaving[0];
+                    leaving.RemoveAt(0);
+                    h.Cards.Add(keep);
+                }
+                h.Front = 0;
+                if (h.Cards.Count == 1)
+                {
+                    DeskItem last = h.Cards[0];
+                    h.Id = last.Id; h.Type = last.Type; h.Data = last.Data; h.Cards = null; h.Smart = false;
+                }
+                foreach (DeskItem c in leaving)
+                {
+                    c.Size = h.Size; c.Screen = h.Screen; c.Monitor = h.Monitor;
+                    file.Widgets.Add(c);
+                    FirstFree(c, ScreenOf(c));
+                    arrived.Add(OpenHeld(c)); // drawn at its new place, not yet shown
+                }
+                Save();
+                // the cards come out from behind the stack, each to its slot, while the one that stays steps forward
+                var cards = new List<FlyCard> { new FlyCard { Picture = w.Preview(h.Face()), From = w.Bounds, To = w.Bounds, FromScale = all ? 1 : DeskFly.Depth } };
+                foreach (DeskWindow n in arrived)
+                {
+                    bool top = n.Item.Id == front;
+                    cards.Add(new FlyCard { Picture = new Bitmap(top ? before : n.Picture), From = w.Bounds, To = n.Bounds, FromScale = top ? 1 : DeskFly.Depth, MidScale = DeskFly.Depth });
+                }
+                var show = new List<Control> { w }; show.AddRange(arrived.ToArray());
+                Action change = () => { DeskGlide.Hold(w, true); w.Refresh(true); };
+                if (!DeskFly.Run(w, cards, DeskArt.Radius * w.Zoom, w.Handle, change, show))
+                { w.Refresh(true); foreach (Control c in show) DeskGlide.Hold(c, false); }
             }
-            Save();
-            // the cards come out from behind the stack, each to its slot, while the one that stays steps forward
-            var cards = new List<FlyCard> { new FlyCard { Picture = w.Preview(h.Face()), From = w.Bounds, To = w.Bounds, FromScale = all ? 1 : DeskFly.Depth } };
-            foreach (DeskWindow n in arrived)
-            {
-                bool top = n.Item.Id == front;
-                cards.Add(new FlyCard { Picture = new Bitmap(top ? before : n.Picture), From = w.Bounds, To = n.Bounds, FromScale = top ? 1 : DeskFly.Depth, MidScale = DeskFly.Depth });
-            }
-            before.Dispose();
-            var show = new List<Control> { w }; show.AddRange(arrived.ToArray());
-            Action change = () => { DeskGlide.Hold(w, true); w.Refresh(true); };
-            if (!DeskFly.Run(w, cards, DeskArt.Radius * w.Zoom, w.Handle, change, show))
-            { w.Refresh(true); foreach (Control c in show) DeskGlide.Hold(c, false); }
+            finally { before.Dispose(); }
         }
     }
 
@@ -111,11 +130,16 @@ namespace MacDock
         readonly System.Diagnostics.Stopwatch frameWatch = new System.Diagnostics.Stopwatch();
         int frameCount; double gapSum, gapMax, drawSum, drawMax;
 
-        int Card(double at) { return Math.Max(0, Math.Min(Item.Cards.Count - 1, (int)Math.Round(at))); }
+        int Card(double at)
+        {
+            if (Item.Cards == null || Item.Cards.Count == 0) return 0;
+            return Math.Max(0, Math.Min(Item.Cards.Count - 1, (int)Math.Round(at)));
+        }
 
         // Past an end the cards move less and less far.
         double Rubber(double at)
         {
+            if (Item.Cards == null || Item.Cards.Count == 0) return 0;
             double last = Item.Cards.Count - 1, over = at < 0 ? -at : at > last ? at - last : 0;
             if (over <= 0) return at;
             double give = 0.4 * (1 - 1 / (over * 1.4 + 1));
@@ -125,9 +149,10 @@ namespace MacDock
         void BeginPaging()
         {
             EndFade();
-            if (paging) return;
+            if (paging || Item.Cards == null || Item.Cards.Count == 0) return;
             DeskExpand.Shut();
             pages = new Bitmap[Item.Cards.Count];
+            Item.Front = Card(Item.Front);
             aim = from = Item.Front; slide = new Spring(from); paging = true; settling = false;
             frameCount = 0; gapSum = gapMax = drawSum = drawMax = 0; frameWatch.Reset();
             SwipeStart();
@@ -141,7 +166,7 @@ namespace MacDock
 
         void Scroll(int delta)
         {
-            if (Item.Cards == null || vanishing || surface == null || delta == 0) return;
+            if (Item.Cards == null || Item.Cards.Count == 0 || vanishing || surface == null || delta == 0) return;
             int now = Environment.TickCount;
             bool newGesture = unchecked(now - input) > GapMs;
             double last = Item.Cards.Count - 1;
@@ -175,8 +200,9 @@ namespace MacDock
         // From the menu and the test hook.
         public void Turn(int to, int direction)
         {
-            if (Item.Cards == null || surface == null) return;
+            if (Item.Cards == null || Item.Cards.Count == 0 || surface == null) return;
             int n = Item.Cards.Count;
+            Item.Front = Card(Item.Front);
             to = ((to % n) + n) % n;
             if (to == Item.Front) return;
             BeginPaging();
@@ -186,7 +212,10 @@ namespace MacDock
 
         void CrossTo(int to)
         {
-            if (surface == null || paging || to == Item.Front) return;
+            if (Item.Cards == null || Item.Cards.Count == 0 || surface == null || paging) return;
+            to = Card(to);
+            Item.Front = Card(Item.Front);
+            if (to == Item.Front) return;
             DeskExpand.Shut();
             EndFade();
             under = new Bitmap(surface.Bitmap);
@@ -233,6 +262,7 @@ namespace MacDock
 
         Bitmap Page(int k)
         {
+            if (Item.Cards == null || pages == null || k < 0 || k >= Item.Cards.Count || k >= pages.Length) return null;
             if (pages[k] != null) return pages[k];
             var b = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
             DeskItem c = Item.Cards[k]; c.Size = Item.Size; c.Screen = Item.Screen; c.Monitor = Item.Monitor;
@@ -272,7 +302,7 @@ namespace MacDock
                 return true;
             }
             if (!paging) return false;
-            if (pages.Length != Item.Cards.Count) { EndPaging(); return true; }
+            if (Item.Cards == null || Item.Cards.Count == 0 || pages == null || pages.Length != Item.Cards.Count) { EndPaging(); return true; }
             double gap = frameWatch.IsRunning ? frameWatch.Elapsed.TotalMilliseconds : 0;
             if (frameCount > 0) { gapSum += gap; gapMax = Math.Max(gapMax, gap); }
             frameWatch.Restart();
@@ -309,7 +339,8 @@ namespace MacDock
                     float d = (float)(at - pos), away = Math.Min(1, Math.Abs(d)), k = 1 - 0.14f * away;
                     if (away >= 0.999f || at < 0 || at > last) continue;
                     var to = new Rectangle((int)Math.Round(Width * (1 - k) / 2), (int)Math.Round(Height / 2f + d * Height * 0.96f - Height * k / 2), (int)Math.Round(Width * k), (int)Math.Round(Height * k));
-                    Faded(g, Page(at), to, 1 - 0.55f * away);
+                    Bitmap page = Page(at);
+                    if (page != null) Faded(g, page, to, 1 - 0.55f * away);
                 }
                 g.ResetClip();
                 g.ScaleTransform(scale, scale);
@@ -327,7 +358,7 @@ namespace MacDock
         // Down the right edge; the active one slides into place by brightness and size.
         void Dots(Graphics g, SizeF size, double pos)
         {
-            if (Item.Cards == null || dots <= 0) return;
+            if (Item.Cards == null || Item.Cards.Count == 0 || dots <= 0) return;
             int n = Item.Cards.Count;
             float y = size.Height / 2 - (n - 1) * 4.5f;
             using (var back = new SolidBrush(Color.FromArgb((int)(110 * Math.Min(1, dots)), 0, 0, 0)))
@@ -343,13 +374,13 @@ namespace MacDock
         // Smart Stack: once per part of the day it moves to the first widget that suits it; scrolling afterwards stays.
         public void SmartTurn()
         {
-            if (Item.Cards == null || !(Item.Smart || Item.Suggest) || !DeskWidgets.SmartOn) { band = -1; return; }
+            if (Item.Cards == null || Item.Cards.Count == 0 || !(Item.Smart || Item.Suggest) || !DeskWidgets.SmartOn) { band = -1; return; }
             int hour = DateTime.Now.Hour, now = hour >= 5 && hour < 11 ? 0 : hour >= 11 && hour < 17 ? 1 : hour >= 17 && hour < 22 ? 2 : 3;
             if (pressed || DeskEditMode.On || DeskExpand.Area != Rectangle.Empty || DeskStackEdit.Area != Rectangle.Empty) return;
             if (now == band)
             {
                 // Smart Rotate moves on every ten minutes
-                if (Item.Smart && unchecked(Environment.TickCount - rotated) > 600000) { rotated = Environment.TickCount; CrossTo((Item.Front + 1) % Item.Cards.Count); DeskWidgets.Save(); }
+                if (Item.Smart && unchecked(Environment.TickCount - rotated) > 600000) { rotated = Environment.TickCount; CrossTo((Math.Max(0, Item.Front) + 1) % Item.Cards.Count); DeskWidgets.Save(); }
                 return;
             }
             band = now; rotated = Environment.TickCount;
@@ -373,7 +404,7 @@ namespace MacDock
 
         void StackMenu(List<MenuEntry> list)
         {
-            if (Item.Cards == null) return;
+            if (Item.Cards == null || Item.Cards.Count == 0) return;
             list.Add(MenuEntry.Item("Edit Stack...", null, () => DeskStackEdit.Open(this)));
             list.Add(MenuEntry.Item("Next Widget", null, () => Turn(Item.Front + 1, 1)));
             MenuEntry smart = MenuEntry.Item("Smart Stack", null, () => { Item.Smart = !Item.Smart; DeskWidgets.Save(); SmartAgain(); });

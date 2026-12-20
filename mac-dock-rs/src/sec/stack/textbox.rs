@@ -185,14 +185,14 @@ fn clipboard_text() -> Option<String> {
         }
         let mut out = None;
         if let Ok(h) = GetClipboardData(13) {
-            let p = GlobalLock(HGLOBAL(h.0)) as *const u16;
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
             if !p.is_null() {
-                let mut n = 0;
-                while n < 4000 && *p.add(n) != 0 {
-                    n += 1;
-                }
-                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
-                let _ = GlobalUnlock(HGLOBAL(h.0));
+                let max_u16 = (GlobalSize(g) / 2).min(4000);
+                let raw = std::slice::from_raw_parts(p, max_u16);
+                let n = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                out = Some(String::from_utf16_lossy(&raw[..n]));
+                let _ = GlobalUnlock(g);
             }
         }
         let _ = CloseClipboard();

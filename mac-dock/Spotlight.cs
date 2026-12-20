@@ -21,7 +21,7 @@ namespace MacDock
     static class HotkeyHook
     {
         const int WH_KEYBOARD_LL = 13;
-        const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
+        const int WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_SYSKEYDOWN = 0x104, WM_SYSKEYUP = 0x105;
         const int VK_SPACE = 0x20, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
         public const int ModWin = 1, ModCtrl = 2, ModAlt = 4, ModShift = 8;
 
@@ -31,10 +31,12 @@ namespace MacDock
 
         static Win32.HookProc proc; // kept in a field so the delegate isn't garbage collected
         static IntPtr hook;
+        static SynchronizationContext uiCtx;
         static Action onWinSpace, onMission, onLaunchpad;
         static int spotMods, spotVk, missionMods, missionVk, launchMods, launchVk;
-        static DateTime last = DateTime.MinValue;
+        static long lastTriggerTicks;
         static bool spaceSwallowed;
+        static long spaceSwallowedTicks;
 
         // While set, the next non-modifier key press (with its modifiers) goes here instead of triggering anything.
         // The settings window uses it to record a shortcut, including Win combos that Windows would otherwise eat.
@@ -47,6 +49,7 @@ namespace MacDock
             onWinSpace = winSpace;
             onMission = mission;
             onLaunchpad = () => MissionControl.Toggle(true);
+            uiCtx = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
             Reload();
             proc = Callback;
             hook = Win32.SetWindowsHookEx(WH_KEYBOARD_LL, proc, Win32.GetModuleHandle(null), 0);
@@ -57,6 +60,9 @@ namespace MacDock
         {
             if (hook != IntPtr.Zero) Win32.UnhookWindowsHookEx(hook);
             hook = IntPtr.Zero;
+            spaceSwallowed = false;
+            spaceSwallowedTicks = 0;
+            uiCtx = null;
         }
 
         // Re-reads "@hotkey-mission" and "@hotkey-launchpad" from dock.txt; takes effect immediately.
@@ -65,6 +71,8 @@ namespace MacDock
             if (!TryParse(SetCfg.Get("hotkey-spotlight") ?? DefaultSpotlight, out spotMods, out spotVk)) TryParse(DefaultSpotlight, out spotMods, out spotVk);
             if (!TryParse(SetCfg.Get("hotkey-mission") ?? DefaultMission, out missionMods, out missionVk)) TryParse(DefaultMission, out missionMods, out missionVk);
             if (!TryParse(SetCfg.Get("hotkey-launchpad") ?? DefaultLaunchpad, out launchMods, out launchVk)) TryParse(DefaultLaunchpad, out launchMods, out launchVk);
+            spaceSwallowed = false;
+            spaceSwallowedTicks = 0;
         }
 
         // bare: capture shortcuts may also be a single special key, which is what many Fn combinations send.
@@ -119,76 +127,159 @@ namespace MacDock
             return m;
         }
 
+        static void Dispatch(Action work)
+        {
+            if (work == null) return;
+            SynchronizationContext ctx = uiCtx ?? SynchronizationContext.Current;
+            if (ctx != null)
+            {
+                ctx.Post(delegate
+                {
+                    try { work(); }
+                    catch (Exception ex) { Program.Log(ex); }
+                }, null);
+            }
+            else
+            {
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { work(); }
+                    catch (Exception ex) { Program.Log(ex); }
+                });
+            }
+        }
+
+        static void Trigger(Action action)
+        {
+            if (action == null) return;
+            long now = Stopwatch.GetTimestamp();
+            if (lastTriggerTicks == 0 || (now - lastTriggerTicks) * 1000.0 / Stopwatch.Frequency > 250.0)
+            {
+                lastTriggerTicks = now;
+                Dispatch(action);
+            }
+        }
+
+        static Action MatchWinSpace(int mods)
+        {
+            if ((mods & ModWin) == 0) return null;
+            if (spotVk == VK_SPACE && mods == spotMods) return onWinSpace;
+            if (missionVk == VK_SPACE && mods == missionMods) return onMission;
+            if (launchVk == VK_SPACE && mods == launchMods) return onLaunchpad;
+            return null;
+        }
+
+        static bool SpaceSwallowRecent(long now)
+        {
+            return spaceSwallowedTicks != 0 && (now - spaceSwallowedTicks) * 1000.0 / Stopwatch.Frequency <= 1500.0;
+        }
+
         static IntPtr Callback(int code, IntPtr wParam, IntPtr lParam)
         {
             try
             {
-                // Win+Space must never reach Windows' input-language switcher: swallow Space (down, repeat and up)
-                // whenever a Win key is held, with any other modifiers, unless a shortcut is being recorded.
-                if (code >= 0 && Capture == null && Marshal.ReadInt32(lParam) == VK_SPACE)
-                {
-                    bool isDown = wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN;
-                    bool isUp = wParam == (IntPtr)0x101 || wParam == (IntPtr)0x105;
-                    if (isDown && (Down(VK_LWIN) || Down(VK_RWIN)))
-                    {
-                        if (!spaceSwallowed)
-                        {
-                            spaceSwallowed = true;
-                            // Stops the Win key release from opening Start.
-                            NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
-                            NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
-                            if ((CurrentMods() == spotMods && spotVk == VK_SPACE) && (DateTime.Now - last).TotalMilliseconds > 250)
-                            {
-                                last = DateTime.Now;
-                                onWinSpace();
-                            }
-                        }
-                        return (IntPtr)1;
-                    }
-                    if (isUp && spaceSwallowed) { spaceSwallowed = false; return (IntPtr)1; }
-                }
-                if (code >= 0 && (wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN))
+                if (code >= 0)
                 {
                     int vk = Marshal.ReadInt32(lParam);
                     // Our own 0xE8 "unassigned key" (sent below to stop the Win key opening Start) can come back through the
-                    // hook; it must never be recorded as a shortcut.
+                    // hook; it must never be recorded as a shortcut or disturb state.
                     if (vk == 0xE8) return Win32.CallNextHookEx(hook, code, wParam, lParam);
-                    bool isModifier = vk == VK_LWIN || vk == VK_RWIN || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5);
-                    int mods = isModifier ? 0 : CurrentMods();
 
-                    if (!isModifier && Capture != null)
+                    bool isDown = wParam == (IntPtr)WM_KEYDOWN || wParam == (IntPtr)WM_SYSKEYDOWN;
+                    bool isUp = wParam == (IntPtr)WM_KEYUP || wParam == (IntPtr)WM_SYSKEYUP;
+
+                    if (Capture == null)
                     {
-                        Action<int, int> cap = Capture;
-                        if ((mods & ModWin) != 0)
+                        if (vk == VK_SPACE)
                         {
-                            NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
-                            NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                            if (isDown)
+                            {
+                                int spaceMods = CurrentMods();
+                                Action spaceAction = MatchWinSpace(spaceMods);
+                                if (spaceAction != null)
+                                {
+                                    long now = Stopwatch.GetTimestamp();
+                                    if (!spaceSwallowed || !SpaceSwallowRecent(now))
+                                    {
+                                        spaceSwallowed = true;
+                                        spaceSwallowedTicks = now;
+                                        // Stops the Win key release from opening Start.
+                                        NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                                        NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                                        Trigger(spaceAction);
+                                    }
+                                    else
+                                    {
+                                        spaceSwallowedTicks = now;
+                                    }
+                                    return (IntPtr)1;
+                                }
+                                // Plain Space or an unbound Win+Space combo: reset stale state and pass through.
+                                if (spaceSwallowed)
+                                {
+                                    spaceSwallowed = false;
+                                    spaceSwallowedTicks = 0;
+                                }
+                            }
+                            else if (isUp && spaceSwallowed)
+                            {
+                                long now = Stopwatch.GetTimestamp();
+                                bool swallowUp = Down(VK_LWIN) || Down(VK_RWIN) || SpaceSwallowRecent(now);
+                                spaceSwallowed = false;
+                                spaceSwallowedTicks = 0;
+                                if (swallowUp) return (IntPtr)1;
+                            }
                         }
-                        cap(mods, vk);
-                        return (IntPtr)1;
+                        else if (isDown && spaceSwallowed && !Down(VK_SPACE))
+                        {
+                            // Recover if WM_KEYUP for Space was lost (e.g. focus moved to an elevated window).
+                            spaceSwallowed = false;
+                            spaceSwallowedTicks = 0;
+                        }
+                    }
+                    else if (spaceSwallowed)
+                    {
+                        spaceSwallowed = false;
+                        spaceSwallowedTicks = 0;
                     }
 
-                    Action action = null;
-                    if (!isModifier)
+                    if (isDown)
                     {
-                        if (mods == spotMods && vk == spotVk) action = onWinSpace;
-                        else if (mods == missionMods && vk == missionVk) action = onMission;
-                        else if (mods == launchMods && vk == launchVk) action = onLaunchpad;
-                    }
-                    if (action != null)
-                    {
-                        // An unassigned key press stops Windows from treating the Win key release as "open Start".
-                        if ((mods & ModWin) != 0)
+                        bool isModifier = vk == VK_LWIN || vk == VK_RWIN || (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5);
+                        int mods = isModifier ? 0 : CurrentMods();
+
+                        if (!isModifier)
                         {
-                            NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
-                            NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                            Action<int, int> cap = Interlocked.Exchange(ref Capture, null);
+                            if (cap != null)
+                            {
+                                if ((mods & ModWin) != 0)
+                                {
+                                    NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                                    NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                                }
+                                int capMods = mods, capVk = vk;
+                                Dispatch(delegate { cap(capMods, capVk); });
+                                return (IntPtr)1;
+                            }
+
+                            Action action = null;
+                            if (mods == spotMods && vk == spotVk) action = onWinSpace;
+                            else if (mods == missionMods && vk == missionVk) action = onMission;
+                            else if (mods == launchMods && vk == launchVk) action = onLaunchpad;
+
+                            if (action != null)
+                            {
+                                // An unassigned key press stops Windows from treating the Win key release as "open Start".
+                                if ((mods & ModWin) != 0)
+                                {
+                                    NativeMethods.keybd_event(0xE8, 0, 0, UIntPtr.Zero);
+                                    NativeMethods.keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+                                }
+                                Trigger(action);
+                                return (IntPtr)1;
+                            }
                         }
-                        if ((DateTime.Now - last).TotalMilliseconds > 250)
-                        {
-                            last = DateTime.Now;
-                            action();
-                        }
-                        return (IntPtr)1;
                     }
                 }
             }

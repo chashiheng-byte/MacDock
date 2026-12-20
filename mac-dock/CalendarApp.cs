@@ -575,62 +575,70 @@ namespace MacDock
                 }
                 else if (!string.IsNullOrEmpty(holiday)) { Pill(g, strip, Color.FromArgb(50, Red), P(5)); Say(g, holiday, Typography.Label(), Red, Rectangle.Inflate(strip, -P(5), 0)); }
             }
-            Region old = g.Clip;
-            g.SetClip(new Rectangle(b.X, top, b.Width, b.Bottom - top));
-            using (var pen = new Pen(Wash(20, 24)))
+            using (Region old = g.Clip)
             {
-                for (int i = 0; i < 24; i++)
+                g.SetClip(new Rectangle(b.X, top, b.Width, b.Bottom - top));
+                try
                 {
-                    int y = (int)(top + i * hour - hourScroll);
-                    g.DrawLine(pen, b.X + gutter, y, b.Right, y);
-                    Say(g, AppLanguage.FormatHour(DateTime.Today.AddHours(i)), Typography.Label(), Soft, new Rectangle(b.X, y - P(9), gutter - P(6), P(18)), TextFormatFlags.Right);
+                    using (var pen = new Pen(Wash(20, 24)))
+                    {
+                        for (int i = 0; i < 24; i++)
+                        {
+                            int y = (int)(top + i * hour - hourScroll);
+                            g.DrawLine(pen, b.X + gutter, y, b.Right, y);
+                            Say(g, AppLanguage.FormatHour(DateTime.Today.AddHours(i)), Typography.Label(), Soft, new Rectangle(b.X, y - P(9), gutter - P(6), P(18)), TextFormatFlags.Right);
+                        }
+                        for (int c = 0; c < cols; c++) g.DrawLine(pen, b.X + gutter + c * cw, top, b.X + gutter + c * cw, b.Bottom);
+                    }
+                    for (int c = 0; c < cols; c++)
+                    {
+                        DateTime d = first.AddDays(c);
+                        int x = (int)(b.X + gutter + c * cw);
+                        for (int i = 0; i < 24; i++)
+                        {
+                            int at = i;
+                            var slot = Rectangle.Intersect(new Rectangle(x, (int)(top + i * hour - hourScroll), (int)cw, hour), new Rectangle(b.X, top, b.Width, b.Bottom - top));
+                            if (slot.Height > 0) Hit("s" + c + "." + i, slot, () => { day = d; Invalidate(); }, () => New(d.AddHours(at), false));
+                        }
+                        // overlapping events sit side by side
+                        var timed = On(d).Where(ev => !ev.AllDay).OrderBy(ev => ev.Start).ToList();
+                        var ends = new List<DateTime>();
+                        var column = new int[timed.Count];
+                        for (int i = 0; i < timed.Count; i++)
+                        {
+                            int k = ends.FindIndex(t => t <= timed[i].Start);
+                            if (k < 0) { k = ends.Count; ends.Add(DateTime.MinValue); }
+                            ends[k] = timed[i].End > timed[i].Start.AddMinutes(30) ? timed[i].End : timed[i].Start.AddMinutes(30);
+                            column[i] = k;
+                        }
+                        for (int i = 0; i < timed.Count; i++)
+                        {
+                            CalEvent ev = timed[i];
+                            double from = Math.Max(0, (ev.Start - d).TotalHours), to = Math.Min(24, Math.Max(from + 0.5, (ev.End - d).TotalHours));
+                            float part = (cw - P(4)) / Math.Max(1, ends.Count);
+                            var r = new Rectangle((int)(x + P(2) + column[i] * part), (int)(top + from * hour - hourScroll) + 1, (int)part - P(2), (int)((to - from) * hour) - 2);
+                            Color col = ColourOf(ev);
+                            bool sel = picked == Key(ev);
+                            Pill(g, r, sel ? col : Color.FromArgb(70, col), P(6));
+                            Pill(g, new Rectangle(r.X + P(2), r.Y + P(3), P(3), Math.Max(P(4), r.Height - P(6))), col, P(1.5f));
+                            Say(g, ev.Title, Typography.Label(), sel ? Color.White : Ink, new Rectangle(r.X + P(8), r.Y + P(1), r.Width - P(10), Math.Min(P(18), r.Height)));
+                            if (r.Height >= P(36)) Say(g, ev.Start.ToString("t", AppLanguage.DisplayCulture), Typography.Label(), sel ? Color.White : Soft, new Rectangle(r.X + P(8), r.Y + P(18), r.Width - P(10), P(16)));
+                            Rectangle seen = Rectangle.Intersect(r, new Rectangle(b.X, top, b.Width, b.Bottom - top));
+                            if (seen.Height > 0) EventHit(ev, seen);
+                        }
+                        if (d == DateTime.Today)
+                        {
+                            int y = (int)(top + DateTime.Now.TimeOfDay.TotalHours * hour - hourScroll);
+                            using (var pen = new Pen(Red, 1.5f * S)) g.DrawLine(pen, x, y, x + cw, y);
+                            using (var br = new SolidBrush(Red)) g.FillEllipse(br, x - P(4), y - P(4), P(8), P(8));
+                        }
+                    }
                 }
-                for (int c = 0; c < cols; c++) g.DrawLine(pen, b.X + gutter + c * cw, top, b.X + gutter + c * cw, b.Bottom);
+                finally
+                {
+                    g.Clip = old;
+                }
             }
-            for (int c = 0; c < cols; c++)
-            {
-                DateTime d = first.AddDays(c);
-                int x = (int)(b.X + gutter + c * cw);
-                for (int i = 0; i < 24; i++)
-                {
-                    int at = i;
-                    var slot = Rectangle.Intersect(new Rectangle(x, (int)(top + i * hour - hourScroll), (int)cw, hour), new Rectangle(b.X, top, b.Width, b.Bottom - top));
-                    if (slot.Height > 0) Hit("s" + c + "." + i, slot, () => { day = d; Invalidate(); }, () => New(d.AddHours(at), false));
-                }
-                // overlapping events sit side by side
-                var timed = On(d).Where(ev => !ev.AllDay).OrderBy(ev => ev.Start).ToList();
-                var ends = new List<DateTime>();
-                var column = new int[timed.Count];
-                for (int i = 0; i < timed.Count; i++)
-                {
-                    int k = ends.FindIndex(t => t <= timed[i].Start);
-                    if (k < 0) { k = ends.Count; ends.Add(DateTime.MinValue); }
-                    ends[k] = timed[i].End > timed[i].Start.AddMinutes(30) ? timed[i].End : timed[i].Start.AddMinutes(30);
-                    column[i] = k;
-                }
-                for (int i = 0; i < timed.Count; i++)
-                {
-                    CalEvent ev = timed[i];
-                    double from = Math.Max(0, (ev.Start - d).TotalHours), to = Math.Min(24, Math.Max(from + 0.5, (ev.End - d).TotalHours));
-                    float part = (cw - P(4)) / Math.Max(1, ends.Count);
-                    var r = new Rectangle((int)(x + P(2) + column[i] * part), (int)(top + from * hour - hourScroll) + 1, (int)part - P(2), (int)((to - from) * hour) - 2);
-                    Color col = ColourOf(ev);
-                    bool sel = picked == Key(ev);
-                    Pill(g, r, sel ? col : Color.FromArgb(70, col), P(6));
-                    Pill(g, new Rectangle(r.X + P(2), r.Y + P(3), P(3), Math.Max(P(4), r.Height - P(6))), col, P(1.5f));
-                    Say(g, ev.Title, Typography.Label(), sel ? Color.White : Ink, new Rectangle(r.X + P(8), r.Y + P(1), r.Width - P(10), Math.Min(P(18), r.Height)));
-                    if (r.Height >= P(36)) Say(g, ev.Start.ToString("t", AppLanguage.DisplayCulture), Typography.Label(), sel ? Color.White : Soft, new Rectangle(r.X + P(8), r.Y + P(18), r.Width - P(10), P(16)));
-                    Rectangle seen = Rectangle.Intersect(r, new Rectangle(b.X, top, b.Width, b.Bottom - top));
-                    if (seen.Height > 0) EventHit(ev, seen);
-                }
-                if (d == DateTime.Today)
-                {
-                    int y = (int)(top + DateTime.Now.TimeOfDay.TotalHours * hour - hourScroll);
-                    using (var pen = new Pen(Red, 1.5f * S)) g.DrawLine(pen, x, y, x + cw, y);
-                    using (var br = new SolidBrush(Red)) g.FillEllipse(br, x - P(4), y - P(4), P(8), P(8));
-                }
-            }
-            g.Clip = old;
         }
 
         void MiniMonth(Graphics g, DateTime month, Rectangle r, bool side)

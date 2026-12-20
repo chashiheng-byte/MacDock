@@ -789,6 +789,16 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         // Icon pre-scaled to whole pixel sizes, so a frame blits 1:1 instead of re-filtering the 96px source.
         public Dictionary<int, Bitmap> Scaled = new Dictionary<int, Bitmap>();
         public Bitmap ScaledFrom;
+        public void ClearScaled()
+        {
+            if (Scaled != null)
+            {
+                foreach (Bitmap sb in Scaled.Values)
+                    if (sb != null && !ReferenceEquals(sb, Icon)) sb.Dispose();
+                Scaled.Clear();
+            }
+            ScaledFrom = null;
+        }
         public List<IntPtr> Handles = new List<IntPtr>();
         public List<Item> Members; // Split: the app items in the group; AppFolder: its apps
         public Spring ScaleSpring = new Spring(1);
@@ -901,6 +911,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         static int pillHeight { get { return BasePx + 2 * PadY; } }
 
         List<Entry> entries = new List<Entry>();
+        bool configLoaded;
         bool hideTaskbar = true;
         DateTime configStamp = DateTime.MinValue;
         List<Item> items = new List<Item>();
@@ -1101,11 +1112,53 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
         public const double MinMagnify = 1.0, MaxMagnify = 2.2;
         public void ApplyDockSize(int size, double magnify) { SetDockSize(size, magnify); }
 
+        static void SaveDockSize()
+        {
+            string sizeLine = "size=" + BaseSize;
+            string magnifyLine = "magnify=" + MaxScale.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                if (SettingsStore.IsProtected(SizeFile)) return;
+                lock (SettingsStore.Gate)
+                {
+                    var lines = new List<string>();
+                    if (File.Exists(SizeFile))
+                    {
+                        string[] existing = SettingsStore.ReadSettled(SizeFile);
+                        if (existing != null) lines.AddRange(existing);
+                    }
+                    bool hasSize = false, hasMagnify = false;
+                    for (int i = 0; i < lines.Count; i++)
+                    {
+                        string line = lines[i];
+                        if (line == null) continue;
+                        int eq = line.IndexOf('=');
+                        if (eq < 0) continue;
+                        string key = line.Substring(0, eq).Trim();
+                        if (key == "size")
+                        {
+                            if (!hasSize) { lines[i] = sizeLine; hasSize = true; }
+                            else { lines.RemoveAt(i); i--; }
+                        }
+                        else if (key == "magnify")
+                        {
+                            if (!hasMagnify) { lines[i] = magnifyLine; hasMagnify = true; }
+                            else { lines.RemoveAt(i); i--; }
+                        }
+                    }
+                    if (!hasSize) lines.Add(sizeLine);
+                    if (!hasMagnify) lines.Add(magnifyLine);
+                    SettingsStore.WriteLines(SizeFile, lines);
+                }
+            }
+            catch (Exception ex) { Program.Log(ex); }
+        }
+
         void SetDockSize(int size, double magnify)
         {
             BaseSize = Math.Max(28, Math.Min(88, size));
             MaxScale = Math.Max(1.0, Math.Min(2.2, magnify));
-            try { File.WriteAllText(SizeFile, "size=" + BaseSize + "\nmagnify=" + MaxScale.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n"); } catch { }
+            SaveDockSize();
             Program.Mark = "Activate:closing-preview"; if (preview != null) preview.Close(); Program.Mark = "Activate:preview-closed";
             bool bigger = FitIconSource();
             FitCanvas();
@@ -1490,11 +1543,11 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
             int sz = (int)Math.Round(Math.Min(r.Width, r.Height));
             Bitmap icon = it.Kind == Kind.Minimized || it.Kind == Kind.Widget ? it.Icon : IconGlass.Of(it.Icon); // window pictures and widgets keep their look
             if (icon == null || sz < 4 || sz > 320) { if (icon != null) g.DrawImage(icon, r); return; }
-            if (it.ScaledFrom != icon) { it.Scaled.Clear(); it.ScaledFrom = icon; }
+            if (it.ScaledFrom != icon) { it.ClearScaled(); it.ScaledFrom = icon; }
             Bitmap b;
             if (!it.Scaled.TryGetValue(sz, out b))
             {
-                if (it.Scaled.Count > 64) it.Scaled.Clear();
+                if (it.Scaled.Count > 64) { it.ClearScaled(); it.ScaledFrom = icon; }
                 b = new Bitmap(sz, sz, PixelFormat.Format32bppPArgb);
                 using (Graphics bg = Graphics.FromImage(b))
                 {
@@ -2358,6 +2411,8 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
                     {
                         it.Scaled = old.Scaled;
                         it.ScaledFrom = old.ScaledFrom;
+                        old.Scaled = null;
+                        old.ScaledFrom = null;
                     }
                 }
             }
@@ -2369,6 +2424,7 @@ Typography.Configure(AppPaths.Config); Program.T("typo");
             foreach (Item old in items) oldX[old.Key] = Left + old.Rect.Left; // on-screen position before the change
 
 Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.AddEntryItems", swp);
+            foreach (Item old in prevItems) old.ClearScaled();
             var fans = list.Where(fi => fi.Kind == Kind.Folder).Select(fi => Environment.ExpandEnvironmentVariables(fi.Target)).ToList();
             if (fans.Count > 0) System.Threading.ThreadPool.QueueUserWorkItem(_ => { foreach (string f in fans) try { DownloadsFan.Prefetch(f); } catch { } }); // warm the fan caches (its folder stamp check is disk I/O)
             if (hoverIndex >= items.Count) hoverIndex = -1;
@@ -2891,13 +2947,18 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
 
         void LoadConfig()
         {
-            // Never writes: a missing or blank file keeps what is on screen (the defaults, in memory only, at startup).
-            string[] text = SettingsStore.ReadSettled(configPath);
+            // Never writes: a missing, blank or damaged file keeps what is on screen (the defaults, in memory only, at startup).
+            string[] text = null;
+            if (!SettingsStore.IsProtected(configPath))
+            {
+                try { text = SettingsStore.ReadSettled(configPath); }
+                catch (Exception ex) { Program.Log("LoadConfig failed: " + ex.Message); }
+            }
             configStamp = File.Exists(configPath) ? File.GetLastWriteTime(configPath) : DateTime.MinValue;
             if (text == null)
             {
-                Program.Log("dock.txt is missing or blank: nothing is written over it");
-                if (entries != null) return;
+                Program.Log("dock.txt is missing, blank or unreadable: nothing is written over it");
+                if (configLoaded) return;
             }
 
             entries = new List<Entry>();
@@ -2928,9 +2989,11 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                     target = line.Substring(bar + 1).Trim();
                 }
                 target = Environment.ExpandEnvironmentVariables(target.Trim('"'));
+                if (target.Length == 0) continue;
                 entries.Add(new Entry { Section = section, Label = label, Target = target, Raw = raw, SepBefore = pendingSep });
                 pendingSep = false;
             }
+            configLoaded = true;
         }
 
         void ApplyTaskbarSetting()
@@ -3541,6 +3604,7 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
                 WindowTheme.Uninstall();
                 ReleaseBottom();
                 TaskbarControl.Restore();
+                foreach (Item it in items) it.ClearScaled();
                 foreach (Bitmap b in iconCache.Values) b.Dispose();
                 if (surface != null) surface.Dispose();
                 if (popup != null) popup.Close();
@@ -4097,7 +4161,7 @@ Program.Mark = "RebuildItems:layout"; items = list; Program.Slow("RebuildItems.A
         {
             Icon i = LogoSized(48); if (i != null) return i;
             try { i = Icon.ExtractAssociatedIcon(Application.ExecutablePath); if (i != null) return i; } catch { }
-            return SystemIcons.Application;
+            return (Icon)SystemIcons.Application.Clone();
         }
         internal static Bitmap Logo()
         {

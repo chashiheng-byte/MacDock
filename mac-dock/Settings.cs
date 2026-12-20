@@ -2847,7 +2847,7 @@ namespace MacDock
             });
         }
 
-        bool sysReady, sysBusy; int sBr = -1; bool? sNight, sWifi, sBt; float sVol = -1; bool sMuted;
+        bool dispReady, dispBusy, netReady, netBusy; int sBr = -1; bool? sNight, sWifi, sBt; float sVol = -1; bool sMuted;
 
         bool watchingDisplays;
 
@@ -3311,25 +3311,41 @@ namespace MacDock
             bool same = key == filledKey; // a setting changed on the page being shown: it must not move
             int keep = same ? scroll : returnTo;
             if (filledKey != null && !same) pageScroll[filledKey] = scroll;
-            bool waits = (key == "sys-display" || key == "sys-network") && !sysReady;
+            bool isDisp = key == "sys-display", isNet = key == "sys-network";
+            bool waits = (isDisp && !dispReady) || (isNet && !netReady);
             if (!(same && waits)) ClearBody(); // while fresh values are fetched the filled page stays up
             current = key;
             if (waits)
             {
                 // WMI / WinRT radio queries can take seconds: fetch off the UI thread, then rebuild this page with the answers.
-                if (!sysBusy)
+                if (isDisp ? !dispBusy : !netBusy)
                 {
-                    sysBusy = true;
+                    if (isDisp) dispBusy = true; else netBusy = true;
+                    string pageKey = key;
                     System.Threading.Tasks.Task.Run(() =>
                     {
+                        int br = -1; bool? night = null, wifi = null, bt = null; float vol = -1; bool muted = false;
                         try
                         {
-                            if (key == "sys-display") { sBr = Brightness.GetInternal(); Displays.WaitList(4000); sNight = NightLight.IsOn(); sVol = Audio.Volume; sMuted = sVol >= 0 && Audio.Muted; }
-                            else { sWifi = DeviceFeed.RadioOn("WiFi"); sBt = DeviceFeed.RadioOn("Bluetooth"); }
+                            if (isDisp) { br = Brightness.GetInternal(); Displays.WaitList(4000); night = NightLight.IsOn(); vol = Audio.Volume; muted = vol >= 0 && Audio.Muted; }
+                            else { wifi = DeviceFeed.RadioOn("WiFi"); bt = DeviceFeed.RadioOn("Bluetooth"); }
                         }
                         catch (Exception ex) { Program.Log(ex); }
-                        sysReady = true; sysBusy = false;
-                        try { BeginInvoke((Action)(() => { if (current == key) BuildPage(key); })); } catch { }
+                        Action apply = () =>
+                        {
+                            if (isDisp) { sBr = br; sNight = night; sVol = vol; sMuted = muted; dispReady = true; dispBusy = false; }
+                            else { sWifi = wifi; sBt = bt; netReady = true; netBusy = false; }
+                            if (!IsDisposed && current == pageKey) BuildPage(pageKey);
+                        };
+                        try
+                        {
+                            if (!IsDisposed && IsHandleCreated) BeginInvoke(apply);
+                            else { if (isDisp) dispBusy = false; else netBusy = false; }
+                        }
+                        catch
+                        {
+                            if (isDisp) dispBusy = false; else netBusy = false;
+                        }
                     });
                 }
                 if (flow.Count == 0) { Note("Loading…"); Relayout(); } // never an empty page while waiting
@@ -4167,8 +4183,8 @@ namespace MacDock
                 }
                 statusNote = null;
                 bool live = key == "sys-display" || key == "sys-network" || key == "sys-power" || key == "sys-personal";
-                if (key == "sys-display") { DisplayControls(); sysReady = false; }
-                else if (key == "sys-network") { NetworkControls(); sysReady = false; }
+                if (key == "sys-display") { DisplayControls(); dispReady = false; }
+                else if (key == "sys-network") { NetworkControls(); netReady = false; }
                 else if (key == "sys-power") PowerControls();
                 else if (key == "sys-personal")
                 {

@@ -1239,7 +1239,7 @@ impl Dock {
                 if text == self.tip_text && self.tip_size.0 > 0 {
                     // same label: just follow the icon (rebuilding the bitmap every frame made the label jitter)
                     let (w_, h_) = self.tip_size;
-                    let x = ((cx - w_ as f32 / 2.0).round() as i32).clamp(self.scr.left + 4, self.scr.right - w_ - 4);
+                    let x = clamp_popup_x((cx - w_ as f32 / 2.0).round() as i32, self.scr.left, self.scr.right, w_, 4);
                     let y = (top - 8.0 * self.s - h_ as f32).round() as i32;
                     if (x, y) != self.tip_pos {
                         self.tip_pos = (x, y);
@@ -1256,7 +1256,8 @@ impl Dock {
         let dark = app().cfg.s.dark;
         let Some(mut m) = Gfx::new(400, 60) else { return };
         let tw = m.measure(text, 13.0 * s, false);
-        let (w_, h_) = ((tw + 24.0 * s).ceil() as i32, (28.0 * s).ceil() as i32);
+        let max_w = (self.scr.right - self.scr.left - 8).max(40);
+        let (w_, h_) = (((tw + 24.0 * s).ceil() as i32).clamp(1, max_w), (28.0 * s).ceil() as i32);
         let Some(mut g) = Gfx::new(w_, h_) else { return };
         g.clear(0);
         let bg = if dark { argb(235, 38, 38, 40) } else { argb(240, 246, 246, 248) };
@@ -1265,7 +1266,7 @@ impl Dock {
         g.text(text, 0.0, 0.0, w_ as f32, h_ as f32, 13.0 * s, false, 1, true, false, if dark { argb(255, 240, 240, 240) } else { argb(255, 30, 30, 30) });
         let x = (cx - w_ as f32 / 2.0).round() as i32;
         let y = (bottom - h_ as f32).round() as i32;
-        let x = x.clamp(self.scr.left + 4, self.scr.right - w_ - 4);
+        let x = clamp_popup_x(x, self.scr.left, self.scr.right, w_, 4);
         win::set_pos(self.tip, x, y, w_, h_, Some(HWND_TOPMOST), SWP_NOSIZE | SWP_NOMOVE);
         g.present_layered(self.tip, x, y, 255);
         self.tip_text = text.to_string();
@@ -2128,4 +2129,25 @@ pub fn icons_changed() {
     a.icons.failed.clear();
     refresh_windows();
     a.lp.dirty(false);
+}
+
+fn clamp_popup_x(x: i32, scr_left: i32, scr_right: i32, w: i32, pad: i32) -> i32 {
+    let min_x = scr_left + pad;
+    let max_x = (scr_right - w - pad).max(min_x);
+    x.clamp(min_x, max_x)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_popup_x;
+
+    #[test]
+    fn clamp_popup_x_never_panics_when_popup_exceeds_screen() {
+        assert_eq!(clamp_popup_x(500, 0, 1920, 200, 4), 500);
+        assert_eq!(clamp_popup_x(-50, 0, 1920, 200, 4), 4);
+        assert_eq!(clamp_popup_x(1900, 0, 1920, 200, 4), 1716);
+        // 弹窗宽于屏幕或屏幕宽度为 0 时，min_x == max_x，绝不因 min > max panic
+        assert_eq!(clamp_popup_x(100, 0, 300, 500, 4), 4);
+        assert_eq!(clamp_popup_x(100, 100, 100, 200, 4), 104);
+    }
 }

@@ -48,6 +48,9 @@ namespace MacDock
         static System.Windows.Forms.Timer watch;
         static bool held;
         static QuickLookWindow window;
+        static int watchErrors;
+        static long nextWatchLogMs;
+        static readonly System.Diagnostics.Stopwatch watchClock = System.Diagnostics.Stopwatch.StartNew();
 
         public static void Start()
         {
@@ -62,13 +65,35 @@ namespace MacDock
         {
             try
             {
+                if (sink == null || sink.Handle == IntPtr.Zero) return;
                 IntPtr fg;
                 bool want = Enabled && InFileList(out fg);
-                if (want == held) return;
-                if (want) held = RegisterHotKey(sink.Handle, 1, 0x4000, 0x20); // MOD_NOREPEAT, Space
-                else { UnregisterHotKey(sink.Handle, 1); held = false; }
+                if (want != held)
+                {
+                    if (want) held = RegisterHotKey(sink.Handle, 1, 0x4000, 0x20); // MOD_NOREPEAT, Space
+                    else { UnregisterHotKey(sink.Handle, 1); held = false; }
+                }
+                if (watchErrors > 0)
+                {
+                    watchErrors = 0;
+                    if (watch != null && watch.Interval != 150) watch.Interval = 150;
+                }
             }
-            catch (Exception ex) { Program.Log(ex); watch.Stop(); }
+            catch (Exception ex)
+            {
+                watchErrors++;
+                long now = watchClock.ElapsedMilliseconds;
+                if (watchErrors == 1 || now >= nextWatchLogMs)
+                {
+                    nextWatchLogMs = now + 30000;
+                    Program.Log(ex);
+                }
+                if (watch != null)
+                {
+                    int backoff = watchErrors >= 4 ? Math.Min(5000, 150 << Math.Min(5, watchErrors - 3)) : 150;
+                    if (watch.Interval != backoff) watch.Interval = backoff;
+                }
+            }
         }
 
         static string ClassOf(IntPtr h) { var s = new StringBuilder(80); GetClassName(h, s, s.Capacity); return s.ToString(); }
@@ -141,52 +166,112 @@ namespace MacDock
 
         static object Get(object o, string name, params object[] args) { return o.GetType().InvokeMember(name, BindingFlags.GetProperty | BindingFlags.InvokeMethod, null, o, args); }
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null && Marshal.IsComObject(o))
+            {
+                try { Marshal.ReleaseComObject(o); }
+                catch { }
+            }
+        }
+
         static string SelectedPath(IntPtr fg)
         {
-            object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
-            object windows = Get(shell, "Windows");
-            if (ClassOf(fg) != "CabinetWClass")
+            object shell = null, windows = null;
+            try
             {
-                var by = new ParameterModifier(5); by[3] = true;
-                var args = new object[] { 0, null, 8, 0, 1 }; // SWC_DESKTOP, SWFO_NEEDDISPATCH
-                object desk = windows.GetType().InvokeMember("FindWindowSW", BindingFlags.InvokeMethod, null, windows, args, new[] { by }, null, null);
-                return desk == null ? null : FirstSelected(desk);
-            }
-            IntPtr tab = FindWindowEx(fg, IntPtr.Zero, "ShellTabWindowClass", null); // the tab in front comes first
-            int count = (int)Get(windows, "Count");
-            for (int i = 0; i < count; i++)
-            {
-                object w = Get(windows, "Item", i);
-                if (w == null || Convert.ToInt64(Get(w, "HWND")) != fg.ToInt64()) continue;
-                if (tab != IntPtr.Zero)
+                Type shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType == null) return null;
+                shell = Activator.CreateInstance(shellType);
+                if (shell == null) return null;
+                windows = Get(shell, "Windows");
+                if (windows == null) return null;
+                if (ClassOf(fg) != "CabinetWClass")
                 {
-                    var services = w as IComServices;
-                    Guid sid = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), iid = typeof(IShellBrowserWindow).GUID; // SID_STopLevelBrowser
-                    object browser; IntPtr own;
-                    if (services == null || services.QueryService(ref sid, ref iid, out browser) != 0 || ((IShellBrowserWindow)browser).GetWindow(out own) != 0 || own != tab) continue;
+                    var by = new ParameterModifier(5); by[3] = true;
+                    var args = new object[] { 0, null, 8, 0, 1 }; // SWC_DESKTOP, SWFO_NEEDDISPATCH
+                    object desk = null;
+                    try
+                    {
+                        desk = windows.GetType().InvokeMember("FindWindowSW", BindingFlags.InvokeMethod, null, windows, args, new[] { by }, null, null);
+                        return desk == null ? null : FirstSelected(desk);
+                    }
+                    finally { ReleaseCom(desk); }
                 }
-                return FirstSelected(w);
+                IntPtr tab = FindWindowEx(fg, IntPtr.Zero, "ShellTabWindowClass", null); // the tab in front comes first
+                int count = (int)Get(windows, "Count");
+                for (int i = 0; i < count; i++)
+                {
+                    object w = null;
+                    try
+                    {
+                        w = Get(windows, "Item", i);
+                        if (w == null || Convert.ToInt64(Get(w, "HWND")) != fg.ToInt64()) continue;
+                        if (tab != IntPtr.Zero)
+                        {
+                            var services = w as IComServices;
+                            Guid sid = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"), iid = typeof(IShellBrowserWindow).GUID; // SID_STopLevelBrowser
+                            object browser = null; IntPtr own;
+                            try
+                            {
+                                if (services == null || services.QueryService(ref sid, ref iid, out browser) != 0 || browser == null || ((IShellBrowserWindow)browser).GetWindow(out own) != 0 || own != tab) continue;
+                            }
+                            finally { ReleaseCom(browser); }
+                        }
+                        return FirstSelected(w);
+                    }
+                    finally { ReleaseCom(w); }
+                }
+                return null;
             }
-            return null;
+            finally
+            {
+                ReleaseCom(windows);
+                ReleaseCom(shell);
+            }
         }
 
         static string FirstSelected(object browser)
         {
-            object items = Get(Get(browser, "Document"), "SelectedItems");
-            picked = null;
-            int count = (int)Get(items, "Count");
-            if (count < 1) return null;
-            if (count > 1 && QuickLookWindow.Tools)
+            object doc = null, items = null;
+            try
             {
-                picked = new List<string>();
-                for (int i = 0; i < count && i < 500; i++)
+                doc = Get(browser, "Document");
+                if (doc == null) return null;
+                items = Get(doc, "SelectedItems");
+                if (items == null) return null;
+                picked = null;
+                int count = (int)Get(items, "Count");
+                if (count < 1) return null;
+                if (count > 1 && QuickLookWindow.Tools)
                 {
-                    string one = Get(Get(items, "Item", i), "Path") as string;
-                    if (one != null && (File.Exists(one) || Directory.Exists(one))) picked.Add(one);
+                    picked = new List<string>();
+                    for (int i = 0; i < count && i < 500; i++)
+                    {
+                        object entry = null;
+                        try
+                        {
+                            entry = Get(items, "Item", i);
+                            string one = entry == null ? null : Get(entry, "Path") as string;
+                            if (one != null && (File.Exists(one) || Directory.Exists(one))) picked.Add(one);
+                        }
+                        finally { ReleaseCom(entry); }
+                    }
                 }
+                object first = null;
+                try
+                {
+                    first = Get(items, "Item", 0);
+                    string path = first == null ? null : Get(first, "Path") as string;
+                    return path != null && (File.Exists(path) || Directory.Exists(path)) ? path : null;
+                }
+                finally { ReleaseCom(first); }
             }
-            string path = Get(Get(items, "Item", 0), "Path") as string;
-            return path != null && (File.Exists(path) || Directory.Exists(path)) ? path : null;
+            finally
+            {
+                ReleaseCom(items);
+                ReleaseCom(doc);
+            }
         }
 
         // An eye on a grey squircle, drawn in code.

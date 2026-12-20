@@ -41,6 +41,7 @@ namespace MacDock
         // A scroll frame from the vsync thread: only the GDI copy and the window's DC are touched. False without a copy.
         public bool Present(IntPtr window, int width, int height, int off)
         {
+            double costMs;
             lock (gdi)
             {
                 if (under.Handle == IntPtr.Zero) return false;
@@ -48,17 +49,31 @@ namespace MacDock
                 Off = off;
                 IntPtr dc = GetDC(window);
                 if (dc == IntPtr.Zero) return false;
-                int top = Math.Max(0, -off), bottom = Math.Min(height, under.H - off), w = Math.Min(width, under.W);
-                IntPtr brush = CreateSolidBrush(under.Back);
-                if (top > 0) { var r = new RECT { R = width, B = Math.Min(height, top) }; FillRect(dc, ref r, brush); }
-                if (bottom < height) { var r = new RECT { T = Math.Max(0, bottom), R = width, B = height }; FillRect(dc, ref r, brush); }
-                if (w < width) { var r = new RECT { L = w, R = width, B = height }; FillRect(dc, ref r, brush); }
-                IntPtr mem = CreateCompatibleDC(dc), old = SelectObject(mem, under.Handle);
-                if (bottom > top) BitBlt(dc, 0, top, w, bottom - top, mem, 0, off + top, 0x00CC0020);
-                SelectObject(mem, old); DeleteDC(mem); DeleteObject(brush); ReleaseDC(window, dc);
-                SettingsForm.SnapPaintCost(sw.Elapsed.TotalMilliseconds);
-                return true;
+                IntPtr brush = IntPtr.Zero, mem = IntPtr.Zero, old = IntPtr.Zero;
+                try
+                {
+                    int top = Math.Max(0, -off), bottom = Math.Min(height, under.H - off), w = Math.Min(width, under.W);
+                    brush = CreateSolidBrush(under.Back);
+                    if (top > 0) { var r = new RECT { R = width, B = Math.Min(height, top) }; FillRect(dc, ref r, brush); }
+                    if (bottom < height) { var r = new RECT { T = Math.Max(0, bottom), R = width, B = height }; FillRect(dc, ref r, brush); }
+                    if (w < width) { var r = new RECT { L = w, R = width, B = height }; FillRect(dc, ref r, brush); }
+                    mem = CreateCompatibleDC(dc);
+                    if (mem != IntPtr.Zero)
+                    {
+                        old = SelectObject(mem, under.Handle);
+                        if (bottom > top) BitBlt(dc, 0, top, w, bottom - top, mem, 0, off + top, 0x00CC0020);
+                    }
+                }
+                finally
+                {
+                    if (mem != IntPtr.Zero) { if (old != IntPtr.Zero) SelectObject(mem, old); DeleteDC(mem); }
+                    if (brush != IntPtr.Zero) DeleteObject(brush);
+                    ReleaseDC(window, dc);
+                }
+                costMs = sw.Elapsed.TotalMilliseconds;
             }
+            SettingsForm.SnapPaintCost(costMs);
+            return true;
         }
 
         public void Ready() { Load(under, Under); }
@@ -105,34 +120,51 @@ namespace MacDock
 
         void Blit(Graphics g)
         {
-            Load(under, Under); Load(over, Over);
-            // Parts of the view the page doesn't reach.
-            int bottom = Under.Height - Off, top = Math.Max(0, -Off); // top: rubber band above the page
-            if (top > 0 || bottom < Height || Under.Width < Width)
-                using (var back = new SolidBrush(SetUi.Content))
+            lock (gdi)
+            {
+                if (Under == null) return;
+                Load(under, Under); Load(over, Over);
+                if (under.Handle == IntPtr.Zero) return;
+                // Parts of the view the page doesn't reach.
+                int bottom = Under.Height - Off, top = Math.Max(0, -Off); // top: rubber band above the page
+                if (top > 0 || bottom < Height || Under.Width < Width)
+                    using (var back = new SolidBrush(SetUi.Content))
+                    {
+                        if (top > 0) g.FillRectangle(back, 0, 0, Width, Math.Min(Height, top));
+                        if (bottom < Height) g.FillRectangle(back, 0, Math.Max(0, bottom), Width, Height - Math.Max(0, bottom));
+                        if (Under.Width < Width) g.FillRectangle(back, Under.Width, 0, Width - Under.Width, Math.Max(0, bottom));
+                    }
+                IntPtr dc = g.GetHdc();
+                try
                 {
-                    if (top > 0) g.FillRectangle(back, 0, 0, Width, Math.Min(Height, top));
-                    if (bottom < Height) g.FillRectangle(back, 0, Math.Max(0, bottom), Width, Height - Math.Max(0, bottom));
-                    if (Under.Width < Width) g.FillRectangle(back, Under.Width, 0, Width - Under.Width, Math.Max(0, bottom));
+                    IntPtr mem = CreateCompatibleDC(dc);
+                    if (mem != IntPtr.Zero)
+                    {
+                        IntPtr old = SelectObject(mem, under.Handle);
+                        try
+                        {
+                            if (Over == null) BitBlt(dc, 0, top, Math.Min(Width, Under.Width), Math.Max(0, Math.Min(Height, bottom) - top), mem, 0, Off + top, 0x00CC0020);
+                            else
+                            {
+                                // The old page may be part transparent and shifted: start from the plain background.
+                                IntPtr brush = CreateSolidBrush(ColorTranslator.ToWin32(SetUi.Content));
+                                var all = new RECT { R = Width, B = Height };
+                                FillRect(dc, ref all, brush); DeleteObject(brush);
+                                int a = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, UnderAlpha)));
+                                if (a > 0) AlphaBlend(dc, (int)Math.Round(UnderX), 0, Under.Width, Under.Height, mem, 0, 0, Under.Width, Under.Height, a << 16);
+                            }
+                            if (Over != null && over.Handle != IntPtr.Zero)
+                            {
+                                SelectObject(mem, over.Handle);
+                                int alpha = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, Alpha)));
+                                if (alpha > 0) AlphaBlend(dc, (int)Math.Round(OverX), (int)Math.Round(OverY), Over.Width, Over.Height, mem, 0, 0, Over.Width, Over.Height, alpha << 16);
+                            }
+                        }
+                        finally { if (old != IntPtr.Zero) SelectObject(mem, old); DeleteDC(mem); }
+                    }
                 }
-            IntPtr dc = g.GetHdc(), mem = CreateCompatibleDC(dc), old = SelectObject(mem, under.Handle);
-            if (Over == null) BitBlt(dc, 0, top, Math.Min(Width, Under.Width), Math.Max(0, Math.Min(Height, bottom) - top), mem, 0, Off + top, 0x00CC0020);
-            else
-            {
-                // The old page may be part transparent and shifted: start from the plain background.
-                IntPtr brush = CreateSolidBrush(ColorTranslator.ToWin32(SetUi.Content));
-                var all = new RECT { R = Width, B = Height };
-                FillRect(dc, ref all, brush); DeleteObject(brush);
-                int a = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, UnderAlpha)));
-                if (a > 0) AlphaBlend(dc, (int)Math.Round(UnderX), 0, Under.Width, Under.Height, mem, 0, 0, Under.Width, Under.Height, a << 16);
+                finally { g.ReleaseHdc(dc); }
             }
-            if (Over != null)
-            {
-                SelectObject(mem, over.Handle);
-                int alpha = (int)Math.Round(255 * Math.Max(0f, Math.Min(1f, Alpha)));
-                if (alpha > 0) AlphaBlend(dc, (int)Math.Round(OverX), (int)Math.Round(OverY), Over.Width, Over.Height, mem, 0, 0, Over.Width, Over.Height, alpha << 16);
-            }
-            SelectObject(mem, old); DeleteDC(mem); g.ReleaseHdc(dc);
         }
 
         protected override void Dispose(bool disposing) { Free(under); Free(over); base.Dispose(disposing); }

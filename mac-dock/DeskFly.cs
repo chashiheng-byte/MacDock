@@ -30,16 +30,21 @@ namespace MacDock
         // False when there is no graphics card to do it: the caller then just changes the windows.
         public static bool Run(Control owner, List<FlyCard> cards, float radius, IntPtr above, Action takeOver, IList<Control> arrive)
         {
-            if (Motion.Reduced) return false;
             FanGpu gpu = null;
             try
             {
+                if (Motion.Reduced || cards == null || cards.Count == 0) return false;
                 gpu = FanGpu.Take();
                 if (gpu == null) return false;
                 Play(gpu, cards, radius, above);
             }
             catch (Exception e) { FanGpu.Fail(e); if (gpu != null) gpu.Release(); return false; }
-            finally { foreach (FlyCard c in cards) c.Picture.Dispose(); }
+            finally
+            {
+                if (cards != null)
+                    foreach (FlyCard c in cards)
+                        if (c != null && c.Picture != null) { c.Picture.Dispose(); c.Picture = null; }
+            }
             FanGpu g = gpu;
             Later(DeskGlide.Lead, () => { DeskGlide.Settle(); g.Seen(true); takeOver(); });
             Later(DeskGlide.Lead * 4 + (int)(Seconds * 1000), () =>

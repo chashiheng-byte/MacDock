@@ -28,7 +28,7 @@ namespace MacDock
 
         const int Away = -32000;
         static Timer timer;
-        static bool busy;
+        static int busy;
         static readonly HashSet<IntPtr> shown = new HashSet<IntPtr>(); // pop-ups a banner stands in for
         static readonly HashSet<int> drivePids = new HashSet<int>();
         static int lastPidCheck = Environment.TickCount - 10000;
@@ -64,41 +64,71 @@ namespace MacDock
 
         static void Look()
         {
-            if (busy || Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet || !ToastMirror.On || !IslandRules.Allows("notif")) return;
+            if (System.Threading.Interlocked.CompareExchange(ref busy, 0, 0) != 0 || Fullscreen.Active || Fullscreen.Exclusive() || PcGame.Quiet || !ToastMirror.On || !IslandRules.Allows("notif")) return;
             if (!RefreshDrivePids()) return;
             shown.RemoveWhere(h => !IsWindow(h) || !IsWindowVisible(h));
             IntPtr popup = Find(IntPtr.Zero);
             while (popup != IntPtr.Zero && shown.Contains(popup)) popup = Find(popup);
             if (popup == IntPtr.Zero) return;
-            busy = true;
             var ui = System.Threading.SynchronizationContext.Current;
-            Task.Run(() =>
+            if (ui == null) return;
+            if (System.Threading.Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
+            try
             {
-                var texts = new List<string>();
-                var buttons = new List<AutomationElement>();
-                var labels = new List<string[]>();
-                string exe = null;
-                try
+                Task.Run(() =>
                 {
-                    int pid; GetWindowThreadProcessId(popup, out pid);
-                    exe = Process.GetProcessById(pid).MainModule.FileName;
-                    foreach (AutomationElement el in AutomationElement.FromHandle(popup).FindAll(TreeScope.Descendants, Condition.TrueCondition))
+                    var texts = new List<string>();
+                    var buttons = new List<AutomationElement>();
+                    var labels = new List<string[]>();
+                    string exe = null;
+                    bool posted = false;
+                    try
                     {
-                        string name = el.Current.Name;
-                        if (string.IsNullOrWhiteSpace(name)) continue;
-                        if (el.Current.ControlType == ControlType.Text) texts.Add(name);
-                        else if (el.Current.ControlType == ControlType.Button && buttons.Count < 2) { buttons.Add(el); labels.Add(new[] { name, null }); }
+                        try
+                        {
+                            int pid; GetWindowThreadProcessId(popup, out pid);
+                            if (pid > 0)
+                            {
+                                using (Process proc = Process.GetProcessById(pid))
+                                    exe = proc.MainModule.FileName;
+                            }
+                            AutomationElement root = AutomationElement.FromHandle(popup);
+                            if (root != null)
+                            {
+                                AutomationElementCollection found = root.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+                                if (found != null)
+                                    foreach (AutomationElement el in found)
+                                    {
+                                        string name = el.Current.Name;
+                                        if (string.IsNullOrWhiteSpace(name)) continue;
+                                        if (el.Current.ControlType == ControlType.Text) texts.Add(name);
+                                        else if (el.Current.ControlType == ControlType.Button && buttons.Count < 2) { buttons.Add(el); labels.Add(new[] { name, null }); }
+                                    }
+                            }
+                        }
+                        catch (Exception ex) { Program.Log("drive notice: " + ex.Message); }
+                        ui.Post(_ =>
+                        {
+                            try
+                            {
+                                if (texts.Count > 1 && texts[0] == "Google Drive") texts.RemoveAt(0); // the card's app name
+                                // Not readable yet (the page is still loading): Drive's pop-up stays, and the next tick tries again.
+                                if (texts.Count > 0 && buttons.Count > 0) Show(popup, exe, texts, buttons, labels);
+                            }
+                            catch (Exception ex) { Program.Log("drive notice show: " + ex.Message); }
+                            finally { System.Threading.Interlocked.Exchange(ref busy, 0); }
+                        }, null);
+                        posted = true;
                     }
-                }
-                catch (Exception ex) { Program.Log("drive notice: " + ex.Message); }
-                ui.Post(_ =>
-                {
-                    busy = false;
-                    if (texts.Count > 1 && texts[0] == "Google Drive") texts.RemoveAt(0); // the card's app name
-                    // Not readable yet (the page is still loading): Drive's pop-up stays, and the next tick tries again.
-                    if (texts.Count > 0 && buttons.Count > 0) Show(popup, exe, texts, buttons, labels);
-                }, null);
-            });
+                    catch (Exception ex) { Program.Log("drive notice post: " + ex.Message); }
+                    finally { if (!posted) System.Threading.Interlocked.Exchange(ref busy, 0); }
+                });
+            }
+            catch (Exception ex)
+            {
+                System.Threading.Interlocked.Exchange(ref busy, 0);
+                Program.Log("drive notice start: " + ex.Message);
+            }
         }
 
         // The next visible pop-up window of Drive: a top-level window holding its notification page.

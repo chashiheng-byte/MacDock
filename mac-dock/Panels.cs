@@ -209,14 +209,69 @@ namespace MacDock
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        readonly object pendingLock = new object();
+        List<PanelRow> pendingRows;
+        bool handleReady;
+
+        internal void PostRows(List<PanelRow> newRows)
+        {
+            if (newRows == null || IsDisposed) return;
+            bool canInvoke;
+            lock (pendingLock)
+            {
+                if (IsDisposed) return;
+                if (!handleReady)
+                {
+                    pendingRows = newRows;
+                    return;
+                }
+                canInvoke = IsHandleCreated;
+            }
+            if (!canInvoke) return;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (!IsDisposed) SetRows(newRows);
+                }));
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException ex)
+            {
+                lock (pendingLock)
+                {
+                    if (!IsDisposed && !IsHandleCreated) { pendingRows = newRows; return; }
+                }
+                if (!IsDisposed) Program.Log("panel post rows: " + ex.Message);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("panel post rows: " + ex.Message);
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            List<PanelRow> queued;
+            lock (pendingLock)
+            {
+                handleReady = true;
+                queued = pendingRows;
+                pendingRows = null;
+            }
+            if (queued != null && !IsDisposed && !closing) SetRows(queued);
             fadeStart = fadeWatch.Elapsed.TotalMilliseconds;
             Compose();
             // First frame on the next refresh, not on the next 16 ms timer tick.
             timer.Stop();
             vd.Wake();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            lock (pendingLock) handleReady = false;
+            base.OnHandleDestroyed(e);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -691,20 +746,22 @@ namespace MacDock
             DrawGlyph(g, r.Glyph, ic, Lerp(fg, glyphOn, t), press);
             if (pill) fg = Lerp(fg, ink, t);
 
-            var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            // A two-word name with no status sits on two rows, like "System" / "Settings".
-            string title = r.Text ?? "", sub = r.Sub ?? "";
-            int space = title.IndexOf(' ');
-            if (sub.Length == 0 && space > 0) { sub = title.Substring(space + 1); title = title.Substring(0, space); }
-            bool noSub = sub.Length == 0;
-            int textW = rc.Width - tx0 - Sx(8) - (r.Extra != null && !narrow && !card ? Sx(22) : 0);
-            // Titles/subtitles shrink (down to 75%) before they would be cut with an ellipsis; layout scales with DPI.
-            int th = Sx(20), sh = Sx(18);
-            int ty = card ? rc.Bottom - Sx(noSub ? 36 : 52) : noSub ? rc.Top + (rc.Height - th) / 2 : rc.Top + Sx(12);
-            using (var tb = new SolidBrush(fg))
-                DrawFit(g, title, tileTitle, tb, new Rectangle(rc.Left + tx0, ty, textW, th), left);
-            using (var sb = new SolidBrush(Color.FromArgb(light ? 155 : 192, fg)))
-                DrawFit(g, sub, small, sb, new Rectangle(rc.Left + tx0, card ? rc.Bottom - Sx(32) : rc.Top + Sx(32), textW, sh), left);
+            using (var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                // A two-word name with no status sits on two rows, like "System" / "Settings".
+                string title = r.Text ?? "", sub = r.Sub ?? "";
+                int space = title.IndexOf(' ');
+                if (sub.Length == 0 && space > 0) { sub = title.Substring(space + 1); title = title.Substring(0, space); }
+                bool noSub = sub.Length == 0;
+                int textW = rc.Width - tx0 - Sx(8) - (r.Extra != null && !narrow && !card ? Sx(22) : 0);
+                // Titles/subtitles shrink (down to 75%) before they would be cut with an ellipsis; layout scales with DPI.
+                int th = Sx(20), sh = Sx(18);
+                int ty = card ? rc.Bottom - Sx(noSub ? 36 : 52) : noSub ? rc.Top + (rc.Height - th) / 2 : rc.Top + Sx(12);
+                using (var tb = new SolidBrush(fg))
+                    DrawFit(g, title, tileTitle, tb, new Rectangle(rc.Left + tx0, ty, textW, th), left);
+                using (var sb = new SolidBrush(Color.FromArgb(light ? 155 : 192, fg)))
+                    DrawFit(g, sub, small, sb, new Rectangle(rc.Left + tx0, card ? rc.Bottom - Sx(32) : rc.Top + Sx(32), textW, sh), left);
+            }
             r.ExtraRect = Rectangle.Empty;
             if (r.Extra != null && (narrow || card))
                 r.ExtraRect = card ? new Rectangle(rc.Left, ic.Bottom + Sx(8), rc.Width, rc.Bottom - ic.Bottom - Sx(8)) : Rectangle.FromLTRB(ic.Right + Sx(4), rc.Top, rc.Right, rc.Bottom);
@@ -739,32 +796,34 @@ namespace MacDock
             if (!mediaBare) DrawInnerModule(g, rc, Sx(CcLayout.CardRadius), hot);
             Color fg = light ? Color.FromArgb(24, 24, 28) : Color.White;
             MediaInfo m = Feed.Media;
-            var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            // Artwork placeholder top-left, title in the middle-left, controls along the bottom.
-            if (!mediaBare) FillRound(g, new Rectangle(rc.Left + 18, rc.Top + 16, 44, 44), 10, light ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(44, 255, 255, 255));
-            if (!mediaBare && m != null && m.Art != null)
+            using (var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                var ar = new Rectangle(rc.Left + 18, rc.Top + 16, 44, 44);
-                using (var gp = new System.Drawing.Drawing2D.GraphicsPath())
+                // Artwork placeholder top-left, title in the middle-left, controls along the bottom.
+                if (!mediaBare) FillRound(g, new Rectangle(rc.Left + 18, rc.Top + 16, 44, 44), 10, light ? Color.FromArgb(24, 0, 0, 0) : Color.FromArgb(44, 255, 255, 255));
+                if (!mediaBare && m != null && m.Art != null)
                 {
-                    gp.AddArc(ar.X, ar.Y, 20, 20, 180, 90); gp.AddArc(ar.Right - 20, ar.Y, 20, 20, 270, 90);
-                    gp.AddArc(ar.Right - 20, ar.Bottom - 20, 20, 20, 0, 90); gp.AddArc(ar.X, ar.Bottom - 20, 20, 20, 90, 90);
-                    gp.CloseFigure();
-                    var oldClip = g.Clip; var oi = g.InterpolationMode;
-                    g.SetClip(gp, System.Drawing.Drawing2D.CombineMode.Intersect);
-                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    int sz = Math.Min(m.Art.Width, m.Art.Height);
-                    g.DrawImage(m.Art, ar, (m.Art.Width - sz) / 2, (m.Art.Height - sz) / 2, sz, sz, GraphicsUnit.Pixel);
-                    g.InterpolationMode = oi; g.Clip = oldClip;
+                    var ar = new Rectangle(rc.Left + 18, rc.Top + 16, 44, 44);
+                    using (var gp = new System.Drawing.Drawing2D.GraphicsPath())
+                    {
+                        gp.AddArc(ar.X, ar.Y, 20, 20, 180, 90); gp.AddArc(ar.Right - 20, ar.Y, 20, 20, 270, 90);
+                        gp.AddArc(ar.Right - 20, ar.Bottom - 20, 20, 20, 0, 90); gp.AddArc(ar.X, ar.Bottom - 20, 20, 20, 90, 90);
+                        gp.CloseFigure();
+                        var oldClip = g.Clip; var oi = g.InterpolationMode;
+                        g.SetClip(gp, System.Drawing.Drawing2D.CombineMode.Intersect);
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                        int sz = Math.Min(m.Art.Width, m.Art.Height);
+                        g.DrawImage(m.Art, ar, (m.Art.Width - sz) / 2, (m.Art.Height - sz) / 2, sz, sz, GraphicsUnit.Pixel);
+                        g.InterpolationMode = oi; g.Clip = oldClip;
+                    }
                 }
-            }
-            bool hasArtist = m != null && !string.IsNullOrEmpty(m.Artist);
-            int tx = rc.Left + 72, tw = Math.Max(10, rc.Right - 18 - tx);
-            using (var tb = new SolidBrush(fg))
-            using (var ab = new SolidBrush(Color.FromArgb(light ? 155 : 190, fg)))
-            {
-                g.DrawStringAA(m != null && !string.IsNullOrEmpty(m.Title) ? m.Title : "Not Playing", tileTitle, tb, new Rectangle(tx, rc.Top + (hasArtist ? 16 : 26), tw, 22), left);
-                if (hasArtist) g.DrawStringAA(m.Artist, tileTitle, ab, new Rectangle(tx, rc.Top + 38, tw, 22), left);
+                bool hasArtist = m != null && !string.IsNullOrEmpty(m.Artist);
+                int tx = rc.Left + 72, tw = Math.Max(10, rc.Right - 18 - tx);
+                using (var tb = new SolidBrush(fg))
+                using (var ab = new SolidBrush(Color.FromArgb(light ? 155 : 190, fg)))
+                {
+                    g.DrawStringAA(m != null && !string.IsNullOrEmpty(m.Title) ? m.Title : "Not Playing", tileTitle, tb, new Rectangle(tx, rc.Top + (hasArtist ? 16 : 26), tw, 22), left);
+                    if (hasArtist) g.DrawStringAA(m.Artist, tileTitle, ab, new Rectangle(tx, rc.Top + 38, tw, 22), left);
+                }
             }
 
             r.Hits.Clear();
@@ -784,7 +843,7 @@ namespace MacDock
             bool light = Theme.Light;
             if (!mediaBare) DrawInnerModule(g, rc, Sx(CcLayout.CardRadius), false);
             Color fg = light ? Color.FromArgb(24, 24, 28) : Color.White;
-            var lf = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center };
+            using (var lf = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
             using (var lb = new SolidBrush(fg))
                 g.DrawStringAA(r.Text ?? "", tileTitle, lb, new Rectangle(rc.Left + 20, rc.Top + 8, rc.Width - (r.Off ? 130 : 40), 20), lf);
             if (r.Off)
@@ -903,9 +962,8 @@ namespace MacDock
                 glassShapes.Clear();
                 foreach (Rectangle card in cards) GlassBase(g, card, Math.Min(CardRadius, card.Height / 2f), false);
 
-                var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                var right = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter };
-
+                using (var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (var right = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Far, Trimming = StringTrimming.EllipsisCharacter })
                 using (var textBrush = new SolidBrush(text))
                 using (var mutedBrush = new SolidBrush(muted))
                 using (var accentBrush = new SolidBrush(accent))
@@ -1365,11 +1423,13 @@ namespace MacDock
             using (var b = new SolidBrush(iconFill)) g.FillEllipse(b, RectangleF.Inflate(ic, ic.Width * (press - 1) / 2, ic.Height * (press - 1) / 2));
             DrawGlyph(g, r.Glyph, ic, Lerp(glyphOff, Color.White, t), press);
 
-            var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            using (var tb = new SolidBrush(Lerp(textOff, textOn, t)))
-                g.DrawStringAA(r.Text, tileTitle, tb, new Rectangle(rc.Left + 58, string.IsNullOrEmpty(r.Sub) ? rc.Top + (rc.Height - 20) / 2 : rc.Top + 12, rc.Width - 66, 20), left);
-            using (var sb = new SolidBrush(Lerp(subOff, subOn, t)))
-                g.DrawStringAA(r.Sub ?? "", small, sb, new Rectangle(rc.Left + 58, rc.Top + 32, rc.Width - 66, 18), left);
+            using (var left = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                using (var tb = new SolidBrush(Lerp(textOff, textOn, t)))
+                    g.DrawStringAA(r.Text, tileTitle, tb, new Rectangle(rc.Left + 58, string.IsNullOrEmpty(r.Sub) ? rc.Top + (rc.Height - 20) / 2 : rc.Top + 12, rc.Width - 66, 20), left);
+                using (var sb = new SolidBrush(Lerp(subOff, subOn, t)))
+                    g.DrawStringAA(r.Sub ?? "", small, sb, new Rectangle(rc.Left + 58, rc.Top + 32, rc.Width - 66, 18), left);
+            }
         }
 
         static void DrawGlyph(Graphics g, string glyph, Rectangle ic, Color c, float press)
@@ -1720,11 +1780,7 @@ namespace MacDock
             {
                 List<PanelRow> rows;
                 try { rows = build(); } catch (Exception ex) { Program.Log(ex); return; }
-                try
-                {
-                    if (!panel.IsDisposed) panel.BeginInvoke(new Action(() => panel.SetRows(rows)));
-                }
-                catch { }
+                panel.PostRows(rows);
             });
         }
 
@@ -1827,8 +1883,12 @@ namespace MacDock
                 System.Threading.Thread.Sleep(1200);
                 Task.Run(() =>
                 {
-                    try { n.Discover(true); } catch { }
-                    try { if (!panel.IsDisposed) panel.BeginInvoke(new Action(() => panel.SetRows(LocalSendRows(panel, true)))); } catch { }
+                    try { n.Discover(true); } catch (Exception ex) { Program.Log(ex); }
+                    try
+                    {
+                        if (!panel.IsDisposed) panel.PostRows(LocalSendRows(panel, true));
+                    }
+                    catch (Exception ex) { Program.Log(ex); }
                 });
             }
             List<LsPeer> peers = n.Peers();

@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace MacDock
 {
-    sealed class StickyEditor
+    sealed class StickyEditor : IDisposable
     {
         public const int Limit = 20000;
         public RectangleF Area = new RectangleF(30, 26, 462, 416);              // the text, in the view's 520 x 560 units
@@ -26,7 +26,8 @@ namespace MacDock
         RichLayout layout;
         int caret, anchor, typing = -1;             // typing: the style chosen for the next characters
         float scroll;
-        SmoothScroll smooth;
+        PageScroll smooth;
+        bool disposed;
         int popover;                                // 0 none, 1 text colour, 2 highlight, 3 more note colours
         bool dragging, follow = true;
         int revision, blinkFrom = Environment.TickCount;
@@ -34,7 +35,70 @@ namespace MacDock
         int lastEdit;
         bool lastTyped;
 
+        sealed class PageScroll : IDisposable
+        {
+            readonly Control owner;
+            readonly Func<float> get, max, view;
+            readonly Action<float> set;
+            readonly Action redraw;
+            readonly KineticScroll kin;
+            readonly FrameClock clock = new FrameClock();
+            readonly EventHandler onDisposed;
+            VsyncDriver drive;
+            float last;
+            bool disposed;
+
+            public bool Active { get { return !disposed && drive != null && drive.Active; } }
+
+            public PageScroll(Control owner, Func<float> get, Action<float> set, Func<float> max, Func<float> view, Action redraw)
+            {
+                this.owner = owner; this.get = get; this.set = set; this.max = max; this.view = view; this.redraw = redraw;
+                kin = new KineticScroll(() => max(), () => view());
+                onDisposed = (s, e) => Dispose();
+                owner.Disposed += onDisposed;
+            }
+
+            public void Wheel(int delta, float unit)
+            {
+                if (disposed || owner.IsDisposed || max() <= 0 || delta == 0) return;
+                if (Motion.Reduced) { set(Math.Max(0, Math.Min(max(), get() - delta * unit))); redraw(); return; }
+                if (drive == null) drive = new VsyncDriver(owner, Step);
+                if (!drive.Active || Math.Abs(get() - last) > 0.5f) { kin.Jump(get()); last = get(); }
+                kin.Wheel(delta, unit);
+                if (!drive.Active) { clock.Reset(); drive.Wake(); }
+            }
+
+            void Step()
+            {
+                if (disposed || drive == null || owner.IsDisposed) return;
+                double dt = drive.Frame(clock.Next());
+                if (Math.Abs(get() - last) > 0.5f) { drive.Sleep(); return; }
+                bool more = kin.Step(dt);
+                set((float)kin.Value);
+                last = get();
+                redraw();
+                owner.Update();
+                PopAnim.Touch();
+                if (!more && drive != null) drive.Sleep();
+            }
+
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                try { owner.Disposed -= onDisposed; } catch { }
+                if (drive != null) { drive.Dispose(); drive = null; }
+            }
+        }
+
         public StickyEditor(DeskItem item) { Item = item; Sync(); caret = anchor = doc.Text.Length; }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (smooth != null) { smooth.Dispose(); smooth = null; }
+        }
 
         bool CaretOn { get { return (Environment.TickCount - blinkFrom) / 530 % 2 == 0; } }
         public string State { get { return revision + "," + caret + "," + anchor + "," + typing + "," + scroll + "," + popover + CaretOn; } }
@@ -166,9 +230,16 @@ namespace MacDock
             }
             bool atStart = From == To && caret == doc.LineStart(caret) && caret < doc.LineEnd(caret);
             int was = doc.Paras[line];
+            int parasBefore = doc.Paras.Count;
             Insert("\n", false);
-            // Return in front of a heading pushes it down with its style
-            if (atStart) { doc.Paras[line + 1] = was; doc.Paras[line] = RichText.WithHeading(doc.Paras[line], 0); layout = null; Save(Paper); }
+            // Return in front of a heading pushes it down with its style (only when a new paragraph was actually inserted)
+            if (atStart && doc.Paras.Count > parasBefore && line + 1 < doc.Paras.Count)
+            {
+                doc.Paras[line + 1] = was;
+                doc.Paras[line] = RichText.WithHeading(doc.Paras[line], 0);
+                layout = null;
+                Save(Paper);
+            }
         }
 
         // ---------- formatting ----------
@@ -324,8 +395,9 @@ namespace MacDock
 
         public void Wheel(int delta, System.Windows.Forms.Control owner, Action redraw)
         {
+            if (disposed || owner == null || owner.IsDisposed) return;
             follow = false;
-            (smooth ?? (smooth = new SmoothScroll(owner, () => scroll, v => scroll = v, () => Lay.Height - Area.Height, () => Area.Height, redraw))).Wheel(delta, 3 * TextPx / 120f);
+            (smooth ?? (smooth = new PageScroll(owner, () => scroll, v => scroll = v, () => Lay.Height - Area.Height, () => Area.Height, redraw))).Wheel(delta, 3 * TextPx / 120f);
         }
 
         // ---------- the Notes app: the same editing, its own toolbar and paper ----------

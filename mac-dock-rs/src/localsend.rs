@@ -126,14 +126,14 @@ fn discovery(devs: Arc<Mutex<Vec<Dev>>>, fp: String) {
     let _ = sock.join_multicast_v4(&GROUP, &Ipv4Addr::UNSPECIFIED);
     let udp: UdpSocket = sock.into();
     let _ = udp.set_read_timeout(Some(Duration::from_secs(1)));
-    let mut last_announce = Instant::now() - Duration::from_secs(60);
+    let mut last_announce: Option<Instant> = None;
     let mut buf = [0u8; 4096];
     loop {
-        if last_announce.elapsed().as_secs() >= 15 {
+        if last_announce.map(|t| t.elapsed().as_secs() >= 15).unwrap_or(true) {
             let mut m = me(&fp);
             m["announce"] = json!(true);
             let _ = udp.send_to(m.to_string().as_bytes(), (GROUP, PORT));
-            last_announce = Instant::now();
+            last_announce = Some(Instant::now());
         }
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) {

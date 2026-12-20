@@ -454,35 +454,57 @@ namespace MacDock
 
         void PrintIt()
         {
+            Font font = null;
+            List<Bitmap> sheets = null;
             try
             {
-                var doc = new PrintDocument { DocumentName = Text, PrintController = new StandardPrintController() };
-                if (MacSheet.Show(this, "Print “" + Text + "”?", "Printer: " + doc.PrinterSettings.PrinterName, "Print") == null) return;
-                int page = 0, from = 0;
-                string body = text == null ? null : text.Text;
-                var font = text == null ? null : (Font)Typography.Body().Clone();
-                var sheets = isPdf ? pages.Select(p => (Bitmap)p.Clone()).ToList() : picture != null && text == null ? new List<Bitmap> { (Bitmap)picture.Clone() } : null;
-                doc.PrintPage += (s, e) =>
+                using (var doc = new PrintDocument { DocumentName = Text, PrintController = new StandardPrintController() })
                 {
-                    Rectangle a = e.MarginBounds;
-                    if (sheets != null)
+                    if (MacSheet.Show(this, "Print “" + Text + "”?", "Printer: " + doc.PrinterSettings.PrinterName, "Print") == null) return;
+                    int page = 0, from = 0;
+                    string body = text == null ? null : text.Text;
+                    if (text != null) font = (Font)Typography.Body().Clone();
+                    if (isPdf)
                     {
-                        Fit(e.Graphics, sheets[page], a, true);
-                        e.HasMorePages = ++page < sheets.Count;
-                        return;
+                        sheets = new List<Bitmap>(pages.Count);
+                        foreach (var p in pages) sheets.Add((Bitmap)p.Clone());
                     }
-                    int chars, lines;
-                    string rest = body.Substring(from);
-                    e.Graphics.MeasureString(rest, font, a.Size, StringFormat.GenericTypographic, out chars, out lines);
-                    e.Graphics.DrawString(rest.Substring(0, chars), font, Brushes.Black, a, StringFormat.GenericTypographic);
-                    from += chars;
-                    e.HasMorePages = chars > 0 && from < body.Length;
-                };
-                doc.EndPrint += (s, e) => { if (font != null) font.Dispose(); if (sheets != null) foreach (var b in sheets) b.Dispose(); };
-                doc.Print();
-                Toast("Sent to the printer");
+                    else if (picture != null && text == null)
+                    {
+                        sheets = new List<Bitmap> { (Bitmap)picture.Clone() };
+                    }
+                    doc.PrintPage += (s, e) =>
+                    {
+                        Rectangle a = e.MarginBounds;
+                        if (sheets != null)
+                        {
+                            if (page < sheets.Count) Fit(e.Graphics, sheets[page], a, true);
+                            e.HasMorePages = ++page < sheets.Count;
+                            return;
+                        }
+                        if (body == null || font == null) { e.HasMorePages = false; return; }
+                        int chars, lines;
+                        string rest = body.Substring(from);
+                        using (StringFormat sf = StringFormat.GenericTypographic)
+                        {
+                            e.Graphics.MeasureString(rest, font, a.Size, sf, out chars, out lines);
+                            e.Graphics.DrawString(rest.Substring(0, chars), font, Brushes.Black, a, sf);
+                        }
+                        from += chars;
+                        e.HasMorePages = chars > 0 && from < body.Length;
+                    };
+                    doc.Print();
+                    Toast("Sent to the printer");
+                }
             }
             catch (Exception ex) { Program.Log(ex); Toast("Couldn't print that"); }
+            finally
+            {
+                if (font != null) font.Dispose();
+                if (sheets != null)
+                    foreach (var b in sheets)
+                        if (b != null) b.Dispose();
+            }
         }
 
         // ---------- markup (pictures) ----------
@@ -710,9 +732,11 @@ namespace MacDock
         readonly Action<string> open;
         readonly Func<string, Bitmap> load;
         readonly Bitmap[] shots;
+        readonly object shotsGate = new object();
         int scroll, hover = -1;
         SmoothScroll smooth;
         volatile bool gone;
+        bool loaderStarted;
 
         int P(float v) { return (int)Math.Round(v * s); }
 
@@ -728,18 +752,44 @@ namespace MacDock
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            if (loaderStarted) return;
+            loaderStarted = true;
             var t = new Thread(() =>
             {
                 for (int i = 0; i < files.Count && !gone; i++)
                 {
+                    Bitmap b = null;
+                    bool handoff = false;
                     try
                     {
-                        Bitmap b = load(files[i]);
+                        b = load(files[i]);
                         if (b == null) continue;
                         int at = i;
-                        BeginInvoke((Action)(() => { shots[at] = b; Invalidate(); }));
+                        Bitmap old = null;
+                        lock (shotsGate)
+                        {
+                            if (gone || IsDisposed)
+                            {
+                                b.Dispose();
+                                b = null;
+                                break;
+                            }
+                            old = shots[at];
+                            shots[at] = b;
+                            handoff = true;
+                        }
+                        if (old != null) old.Dispose();
+                        if (!gone && IsHandleCreated && !IsDisposed)
+                        {
+                            try { BeginInvoke((Action)(() => { if (!gone && !IsDisposed) Invalidate(); })); }
+                            catch (InvalidOperationException) { }
+                        }
                     }
-                    catch (Exception ex) { Program.Log(ex); }
+                    catch (Exception ex)
+                    {
+                        if (!handoff && b != null) { try { b.Dispose(); } catch { } }
+                        Program.Log(ex);
+                    }
                 }
             }) { IsBackground = true };
             t.SetApartmentState(ApartmentState.STA);
@@ -752,6 +802,7 @@ namespace MacDock
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (gone || IsDisposed) return;
             Graphics g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -764,11 +815,13 @@ namespace MacDock
                 if (mine || i == hover)
                     using (GraphicsPath p = Layered.RoundedRect(Rectangle.Inflate(c, -P(4), -P(4)), P(10)))
                     using (var b = new SolidBrush(mine ? Color.FromArgb(70, 10, 132, 255) : Color.FromArgb(30, 128, 128, 128))) g.FillPath(b, p);
-                if (shots[i] != null)
+                Bitmap shot;
+                lock (shotsGate) shot = shots[i];
+                if (shot != null)
                 {
-                    float k = Math.Min(P(96) / (float)shots[i].Width, P(80) / (float)shots[i].Height);
-                    float w = shots[i].Width * k, h = shots[i].Height * k;
-                    g.DrawImage(shots[i], c.X + (c.Width - w) / 2, c.Y + P(12) + (P(80) - h) / 2, w, h);
+                    float k = Math.Min(P(96) / (float)shot.Width, P(80) / (float)shot.Height);
+                    float w = shot.Width * k, h = shot.Height * k;
+                    g.DrawImage(shot, c.X + (c.Width - w) / 2, c.Y + P(12) + (P(80) - h) / 2, w, h);
                 }
                 string name = Typography.Safe(Path.GetFileName(files[i]));
                 TextRenderer.DrawText(g, name, Typography.FontFor(Typography.Secondary(), name), new Rectangle(c.X + P(8), c.Y + P(96), c.Width - P(16), P(28)), ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
@@ -787,8 +840,17 @@ namespace MacDock
 
         protected override void Dispose(bool disposing)
         {
-            gone = true;
-            if (disposing) foreach (Bitmap b in shots) if (b != null) b.Dispose();
+            lock (shotsGate)
+            {
+                gone = true;
+                if (disposing)
+                {
+                    for (int i = 0; i < shots.Length; i++)
+                    {
+                        if (shots[i] != null) { shots[i].Dispose(); shots[i] = null; }
+                    }
+                }
+            }
             base.Dispose(disposing);
         }
     }

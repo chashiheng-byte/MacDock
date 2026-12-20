@@ -37,18 +37,28 @@ fn xml_text(payload: &str) -> Vec<String> {
     let mut out = vec![];
     let mut rest = payload;
     while let Some(i) = rest.find("<text") {
-        let after = &rest[i..];
+        let Some(after) = rest.get(i..) else { break };
         let Some(gt) = after.find('>') else { break };
-        if after[..gt].ends_with('/') {
-            rest = &after[gt..];
+        let Some(open_tag) = after.get(..gt) else { break };
+        let Some(inner) = after.get(gt + 1..) else { break };
+        if open_tag.ends_with('/') {
+            rest = inner;
             continue;
         }
-        let Some(end) = after.find("</text>") else { break };
-        let t = &after[gt + 1..end];
+        let Some(end) = inner.find("</text>") else { break };
+        let Some(t) = inner.get(..end) else { break };
         out.push(unescape(t.trim()));
-        rest = &after[end + 7..];
+        rest = inner.get(end + 7..).unwrap_or("");
     }
     out
+}
+
+fn parse_toast_row(id: i64, payload: &[u8], primary_id: String) -> Option<Note> {
+    let text = String::from_utf8_lossy(payload);
+    let t = xml_text(&text);
+    let title = t.first()?.clone();
+    let body = t.get(1).cloned().unwrap_or_default();
+    Some(Note { id, app: app_name(&primary_id), app_id: primary_id, title, body, launch: toast_link(&text) })
 }
 fn unescape(s: &str) -> String {
     s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#xD;", " ").replace("&#xA;", " ")
@@ -72,7 +82,7 @@ impl Notes {
         Notes { fresh: Arc::new(Mutex::new(vec![])), history: Arc::new(Mutex::new(vec![])) }
     }
     pub fn take_fresh(&self) -> Vec<Note> {
-        std::mem::take(&mut *self.fresh.lock().unwrap())
+        std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()))
     }
     pub fn recent(&self) -> Vec<Note> {
         self.history.lock().map(|h| h.clone()).unwrap_or_default()
@@ -87,51 +97,59 @@ impl Notes {
             };
             let mut last: i64 = -1;
             loop {
-                let open = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
-                if let Ok(c) = open {
-                    let _ = c.busy_timeout(std::time::Duration::from_millis(300));
-                    let q = "SELECT n.Id, n.Payload, h.PrimaryId FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Type = 'toast' AND n.Id > ?1 ORDER BY n.Id";
-                    if last < 0 {
-                        // first pass: load history, remember the newest id, announce nothing
-                        if let Ok(mut st) = c.prepare("SELECT n.Id, n.Payload, h.PrimaryId FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Type = 'toast' ORDER BY n.Id DESC LIMIT 30") {
-                            if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1).unwrap_or_default(), r.get::<_, String>(2).unwrap_or_default()))) {
-                                let mut v = vec![];
-                                for r in rows.flatten() {
-                                    let t = xml_text(&String::from_utf8_lossy(&r.1));
-                                    last = last.max(r.0);
-                                    if t.is_empty() {
-                                        continue;
-                                    }
-                                    v.push(Note { id: r.0, app: app_name(&r.2), app_id: r.2, title: t[0].clone(), body: t.get(1).cloned().unwrap_or_default(), launch: toast_link(&String::from_utf8_lossy(&r.1)) });
-                                }
-                                *hist.lock().unwrap() = v;
-                            }
-                        }
+                let tick = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let open = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX);
+                    if let Ok(c) = open {
+                        let _ = c.busy_timeout(std::time::Duration::from_millis(300));
+                        let q = "SELECT n.Id, n.Payload, h.PrimaryId FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Type = 'toast' AND n.Id > ?1 ORDER BY n.Id";
                         if last < 0 {
-                            last = 0;
-                        }
-                    } else if let Ok(mut st) = c.prepare(q) {
-                        if let Ok(rows) = st.query_map([last], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1).unwrap_or_default(), r.get::<_, String>(2).unwrap_or_default()))) {
-                            let mut any = false;
-                            for r in rows.flatten() {
-                                last = last.max(r.0);
-                                let t = xml_text(&String::from_utf8_lossy(&r.1));
-                                if t.is_empty() {
-                                    continue;
+                            // first pass: load history, remember the newest id, announce nothing
+                            if let Ok(mut st) = c.prepare("SELECT n.Id, n.Payload, h.PrimaryId FROM Notification n JOIN NotificationHandler h ON n.HandlerId = h.RecordId WHERE n.Type = 'toast' ORDER BY n.Id DESC LIMIT 30") {
+                                if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1).unwrap_or_default(), r.get::<_, String>(2).unwrap_or_default()))) {
+                                    let mut v = vec![];
+                                    for r in rows.flatten() {
+                                        last = last.max(r.0);
+                                        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_toast_row(r.0, &r.1, r.2))) {
+                                            Ok(Some(n)) => v.push(n),
+                                            Ok(None) => {}
+                                            Err(_) => crate::util::log(&format!("notifications: skipped malformed history row {}", r.0)),
+                                        }
+                                    }
+                                    *hist.lock().unwrap_or_else(|e| e.into_inner()) = v;
                                 }
-                                let n = Note { id: r.0, app: app_name(&r.2), app_id: r.2, title: t[0].clone(), body: t.get(1).cloned().unwrap_or_default(), launch: toast_link(&String::from_utf8_lossy(&r.1)) };
-                                hist.lock().unwrap().insert(0, n.clone());
-                                fresh.lock().unwrap().push(n);
-                                any = true;
                             }
-                            if any {
-                                hist.lock().unwrap().truncate(30);
-                                unsafe {
-                                    let _ = PostMessageW(Some(HWND(notify as *mut _)), crate::WM_NOTIFY_NEW, WPARAM(0), LPARAM(0));
+                            if last < 0 {
+                                last = 0;
+                            }
+                        } else if let Ok(mut st) = c.prepare(q) {
+                            if let Ok(rows) = st.query_map([last], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1).unwrap_or_default(), r.get::<_, String>(2).unwrap_or_default()))) {
+                                let mut any = false;
+                                for r in rows.flatten() {
+                                    last = last.max(r.0);
+                                    let n = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_toast_row(r.0, &r.1, r.2))) {
+                                        Ok(Some(n)) => n,
+                                        Ok(None) => continue,
+                                        Err(_) => {
+                                            crate::util::log(&format!("notifications: skipped malformed toast row {}", r.0));
+                                            continue;
+                                        }
+                                    };
+                                    hist.lock().unwrap_or_else(|e| e.into_inner()).insert(0, n.clone());
+                                    fresh.lock().unwrap_or_else(|e| e.into_inner()).push(n);
+                                    any = true;
+                                }
+                                if any {
+                                    hist.lock().unwrap_or_else(|e| e.into_inner()).truncate(30);
+                                    unsafe {
+                                        let _ = PostMessageW(Some(HWND(notify as *mut _)), crate::WM_NOTIFY_NEW, WPARAM(0), LPARAM(0));
+                                    }
                                 }
                             }
                         }
                     }
+                }));
+                if tick.is_err() {
+                    crate::util::log("notifications: recovered from unexpected poll panic");
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1200));
             }
@@ -142,10 +160,13 @@ impl Notes {
 /// The toast's launch string when it is a link (activationType="protocol"), else empty.
 fn toast_link(payload: &str) -> String {
     let Some(i) = payload.find("<toast") else { return String::new() };
-    let tag = &payload[i..payload[i..].find('>').map(|e| i + e).unwrap_or(payload.len())];
+    let Some(after) = payload.get(i..) else { return String::new() };
+    let end = after.find('>').unwrap_or(after.len());
+    let Some(tag) = after.get(..end) else { return String::new() };
     let attr = |name: &str| -> Option<String> {
-        let p = tag.find(&format!("{}=\"", name))?;
-        let rest = &tag[p + name.len() + 2..];
+        let pat = format!("{}=\"", name);
+        let p = tag.find(&pat)?;
+        let rest = tag.get(p + pat.len()..)?;
         Some(unescape(rest.split('"').next()?))
     };
     match (attr("activationType"), attr("launch")) {
@@ -167,4 +188,19 @@ pub fn save_dismissed(set: &std::collections::HashSet<i64>) {
     v.sort();
     let v: Vec<String> = v.into_iter().rev().take(400).map(|i| i.to_string()).collect();
     let _ = std::fs::write(dismissed_file(), v.join("\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_text_handles_malformed_and_attr_closing_tag() {
+        assert_eq!(xml_text("<text id=\"1\">Title</text><text id=\"2\">Body &amp; More</text>"), vec!["Title", "Body & More"]);
+        // 属性内出现 </text> 曾导致 gt + 1 > end 反转切片 panic
+        assert_eq!(xml_text("<text hint=\"</text>\">Safe</text>"), vec!["Safe"]);
+        assert_eq!(xml_text("<text/><text>中文</text>"), vec!["中文"]);
+        assert!(xml_text("<text>unclosed").is_empty());
+        assert!(xml_text("<text attr=\"</text>\" >").is_empty());
+    }
 }

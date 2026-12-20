@@ -110,49 +110,53 @@ namespace MacDock
 
         void DrawApps(Graphics g, RectangleF pill, float y, Brush white, Brush gray, int alpha)
         {
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            Point cur = PointToClient(Cursor.Position);
-            if (HubCfg.Launcher)
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                LaunchEntry[] pins = LaunchData.Pins, recent = LaunchData.Recent;
-                float cell = (pill.Width - 24) / LaunchData.MaxPins, x0 = pill.Left + 12 + (LaunchData.MaxPins - pins.Length) * cell / 2f;
-                for (int i = 0; i < pins.Length; i++)
+                Point cur = PointToClient(Cursor.Position);
+                if (HubCfg.Launcher)
                 {
-                    LaunchEntry e = pins[i];
-                    var r = new Rectangle((int)(x0 + i * cell), (int)(pill.Top + y + 2), (int)cell, PinRowH - 4);
-                    hits.Add(new Hit { Rect = r, Click = () => { LaunchData.Open(e.Path); mode = Mode.Idle; } });
-                    float s = (r.Contains(cur) ? 38 : 32) * Ds; // the hovered icon grows, like the Dock
-                    if (e.Icon != null) HubImage(g, e.Icon, new RectangleF(r.Left + (r.Width - s) / 2f, r.Top + (r.Height - s) / 2f, s, s), alpha);
+                    LaunchEntry[] pins = LaunchData.Pins, recent = LaunchData.Recent;
+                    float cell = (pill.Width - 24) / LaunchData.MaxPins, x0 = pill.Left + 12 + (LaunchData.MaxPins - pins.Length) * cell / 2f;
+                    for (int i = 0; i < pins.Length; i++)
+                    {
+                        LaunchEntry e = pins[i];
+                        var r = new Rectangle((int)(x0 + i * cell), (int)(pill.Top + y + 2), (int)cell, PinRowH - 4);
+                        hits.Add(new Hit { Rect = r, Click = () => { LaunchData.Open(e.Path); mode = Mode.Idle; } });
+                        float s = (r.Contains(cur) ? 38 : 32) * Ds; // the hovered icon grows, like the Dock
+                        if (e.Icon != null) HubImage(g, e.Icon, new RectangleF(r.Left + (r.Width - s) / 2f, r.Top + (r.Height - s) / 2f, s, s), alpha);
+                    }
+                    y += PinRowH;
+                    if (recent.Length == 0) g.DrawStringAA("No recent files", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, RecentRowH), fmt);
+                    for (int i = 0; i < recent.Length; i++)
+                    {
+                        LaunchEntry e = recent[i];
+                        var r = new Rectangle((int)pill.Left + 10, (int)(pill.Top + y + i * RecentRowH), (int)pill.Width - 20, RecentRowH);
+                        hits.Add(new Hit { Rect = r, Click = () => { LaunchData.Open(e.Path); mode = Mode.Idle; } });
+                        if (r.Contains(cur))
+                            using (var path = Layered.RoundedRect(r, 8))
+                            using (var fb = new SolidBrush(A(Color.FromArgb(34, 255, 255, 255), alpha)))
+                                g.FillPath(fb, path);
+                        float s = 17 * Ds;
+                        if (e.Icon != null) HubImage(g, e.Icon, new RectangleF(r.Left + 12, r.Top + (r.Height - s) / 2f, s, s), alpha);
+                        g.DrawStringAA(e.Name, Typography.FontFor(nameFont, e.Name), white, new RectangleF(r.Left + 20 + s, r.Top, r.Width - 32 - s, r.Height), fmt);
+                    }
+                    y += Math.Max(1, recent.Length) * RecentRowH + 4;
                 }
-                y += PinRowH;
-                if (recent.Length == 0) g.DrawStringAA("No recent files", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, RecentRowH), fmt);
-                for (int i = 0; i < recent.Length; i++)
+                else
                 {
-                    LaunchEntry e = recent[i];
-                    var r = new Rectangle((int)pill.Left + 10, (int)(pill.Top + y + i * RecentRowH), (int)pill.Width - 20, RecentRowH);
-                    hits.Add(new Hit { Rect = r, Click = () => { LaunchData.Open(e.Path); mode = Mode.Idle; } });
-                    if (r.Contains(cur))
-                        using (var path = Layered.RoundedRect(r, 8))
-                        using (var fb = new SolidBrush(A(Color.FromArgb(34, 255, 255, 255), alpha)))
+                    // The apps list is switched off in Settings: say so, and offer to switch it on.
+                    using (var mid = new StringFormat(fmt) { Alignment = StringAlignment.Center })
+                    {
+                        g.DrawStringAA("Pinned apps and recent files are off", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, PinRowH), mid);
+                        var on = new Rectangle((int)(pill.Left + pill.Width / 2 - 55 * Ds), (int)(pill.Top + y + PinRowH + 4), (int)(110 * Ds), (int)(28 * Ds));
+                        hits.Add(new Hit { Rect = on, Click = () => { SetCfg.SetBool("island-launcher", true); } });
+                        using (var path = Layered.RoundedRect(on, on.Height / 2f))
+                        using (var fb = new SolidBrush(A(Color.FromArgb(!PressFx.On && on.Contains(cur) ? 255 : 220, 10, 132, 255), alpha)))
                             g.FillPath(fb, path);
-                    float s = 17 * Ds;
-                    if (e.Icon != null) HubImage(g, e.Icon, new RectangleF(r.Left + 12, r.Top + (r.Height - s) / 2f, s, s), alpha);
-                    g.DrawStringAA(e.Name, Typography.FontFor(nameFont, e.Name), white, new RectangleF(r.Left + 20 + s, r.Top, r.Width - 32 - s, r.Height), fmt);
+                        g.DrawStringAA("Show apps", nameFont, white, on, mid);
+                        y += 2 * PinRowH;
+                    }
                 }
-                y += Math.Max(1, recent.Length) * RecentRowH + 4;
-            }
-            else
-            {
-                // The apps list is switched off in Settings: say so, and offer to switch it on.
-                var mid = new StringFormat(fmt) { Alignment = StringAlignment.Center };
-                g.DrawStringAA("Pinned apps and recent files are off", nameFont, gray, new RectangleF(pill.Left + 22, pill.Top + y, pill.Width - 44, PinRowH), mid);
-                var on = new Rectangle((int)(pill.Left + pill.Width / 2 - 55 * Ds), (int)(pill.Top + y + PinRowH + 4), (int)(110 * Ds), (int)(28 * Ds));
-                hits.Add(new Hit { Rect = on, Click = () => { SetCfg.SetBool("island-launcher", true); } });
-                using (var path = Layered.RoundedRect(on, on.Height / 2f))
-                using (var fb = new SolidBrush(A(Color.FromArgb(!PressFx.On && on.Contains(cur) ? 255 : 220, 10, 132, 255), alpha)))
-                    g.FillPath(fb, path);
-                g.DrawStringAA("Show apps", nameFont, white, on, mid);
-                y += 2 * PinRowH;
             }
             if (BatteriesShown) DrawBatteries(g, pill, y, white, gray, alpha);
         }

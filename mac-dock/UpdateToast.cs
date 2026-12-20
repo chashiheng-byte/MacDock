@@ -18,6 +18,8 @@ namespace MacDock
         const int Most = 4;
 
         static readonly List<UpdateToast> open = new List<UpdateToast>(); // newest first; UI thread only
+        static readonly object fallbackGate = new object();
+        static UpdateToast fallbackHost;
 
         // "seconds": how long it stays once shown. Safe from any thread.
         internal static void Post(string body, int seconds = 6) { OnUi(() => Open(UpdateTitle, body, seconds)); }
@@ -38,8 +40,24 @@ namespace MacDock
             else if (Application.MessageLoop) safe();
             else
             {
+                UpdateToast host;
+                lock (fallbackGate) host = fallbackHost;
+                if (host != null && !host.IsDisposed && host.IsHandleCreated)
+                {
+                    try { host.BeginInvoke(safe); return; }
+                    catch (ObjectDisposedException) { }
+                    catch (InvalidOperationException) { }
+                }
                 // No dock and no message loop on this thread: give the banner its own.
-                var t = new System.Threading.Thread(() => { safe(); if (open.Count > 0) Application.Run(open[0]); });
+                var t = new System.Threading.Thread(() =>
+                {
+                    safe();
+                    UpdateToast first = open.Count > 0 ? open[0] : null;
+                    if (first == null || first.IsDisposed) return;
+                    lock (fallbackGate) fallbackHost = first;
+                    try { Application.Run(first); }
+                    finally { lock (fallbackGate) if (fallbackHost == first) fallbackHost = null; }
+                });
                 t.SetApartmentState(System.Threading.ApartmentState.STA);
                 t.IsBackground = true;
                 t.Start();
@@ -146,13 +164,19 @@ namespace MacDock
             leaving = true; life.Stop();
             from = shown; animT = 0; started = false;
             clock.Reset();
-            vsync.Wake();
+            if (vsync != null) vsync.Wake();
+            else
+            {
+                open.Remove(this);
+                if (IsHandleCreated) Close();
+                else Dispose();
+            }
             Arrange();
         }
 
         void Animate()
         {
-            if (IsDisposed || !IsHandleCreated) return;
+            if (IsDisposed || !IsHandleCreated || vsync == null) return;
             double dt = clock.Next();
             if (started) animT += vsync.Frame(dt) * 1000; else { started = true; animT = vsync.Dt * 1000; }
             double length = Motion.Reduced ? 0 : leaving ? OutMs : InMs;
@@ -293,14 +317,21 @@ namespace MacDock
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             open.Remove(this);
-            if (vsync != null) vsync.Dispose();
+            if (vsync != null) { vsync.Dispose(); vsync = null; }
             Arrange();
             base.OnFormClosed(e);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { life.Dispose(); if (picture != null) picture.Dispose(); if (surface != null) surface.Dispose(); }
+            if (disposing)
+            {
+                open.Remove(this);
+                if (vsync != null) { vsync.Dispose(); vsync = null; }
+                life.Dispose();
+                if (picture != null) picture.Dispose();
+                if (surface != null) surface.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

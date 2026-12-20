@@ -254,16 +254,24 @@ impl Spotlight {
                     let _ = EmptyClipboard();
                     let w: Vec<u16> = r.target.encode_utf16().chain(std::iter::once(0)).collect();
                     if let Ok(hm) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
-                        let p = GlobalLock(hm) as *mut u16;
-                        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-                        let _ = GlobalUnlock(hm);
-                        let _ = SetClipboardData(13, Some(windows::Win32::Foundation::HANDLE(hm.0)));
+                        if !hm.0.is_null() {
+                            let p = GlobalLock(hm) as *mut u16;
+                            if p.is_null() {
+                                let _ = GlobalFree(Some(hm));
+                            } else {
+                                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                                let _ = GlobalUnlock(hm);
+                                if SetClipboardData(13, Some(windows::Win32::Foundation::HANDLE(hm.0))).is_err() {
+                                    let _ = GlobalFree(Some(hm));
+                                }
+                            }
+                        }
                     }
                     let _ = CloseClipboard();
                 }
             },
             3 => {
-                let q: String = r.target.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_string() } else { format!("%{:02X}", c as u32 & 0xFF) }).collect();
+                let q = percent_encode_utf8(&r.target);
                 shell_open(&format!("https://www.google.com/search?q={}", q));
             }
             _ => match r.target.as_str() {
@@ -426,5 +434,42 @@ pub unsafe fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         WM_ERASEBKGND => LRESULT(1),
         _ => DefWindowProcW(h, m, wp, lp),
+    }
+}
+
+/// RFC 3986 percent-encoding over full UTF-8 byte sequence (preserves unreserved ASCII `A-Za-z0-9-_.~`).
+fn percent_encode_utf8(s: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percent_encode_utf8;
+
+    #[test]
+    fn percent_encode_unreserved_ascii() {
+        assert_eq!(percent_encode_utf8("Hello_World-1.0~test"), "Hello_World-1.0~test");
+    }
+
+    #[test]
+    fn percent_encode_spaces_and_reserved() {
+        assert_eq!(percent_encode_utf8("a b+c&d=e/f?g#h"), "a%20b%2Bc%26d%3De%2Ff%3Fg%23h");
+    }
+
+    #[test]
+    fn percent_encode_chinese_and_utf8() {
+        assert_eq!(percent_encode_utf8("中文搜索"), "%E4%B8%AD%E6%96%87%E6%90%9C%E7%B4%A2");
+        assert_eq!(percent_encode_utf8("MacDock 桌面 🚀"), "MacDock%20%E6%A1%8C%E9%9D%A2%20%F0%9F%9A%80");
     }
 }

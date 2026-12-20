@@ -63,29 +63,43 @@ namespace MacDock
         [StructLayout(LayoutKind.Sequential, Pack = 2)] struct WaveFormat { public ushort Tag, Channels; public int Rate, BytesPerSec; public ushort Align, Bits, Extra; }
         [DllImport("ole32.dll")] static extern int PropVariantClear(ref Variant v);
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null) try { Marshal.ReleaseComObject(o); } catch { }
+        }
+
         // Microphones as (id, name).
         public static List<KeyValuePair<string, string>> Microphones()
         {
             var list = new List<KeyValuePair<string, string>>();
+            IEnumerator e = null;
+            ICollection all = null;
             try
             {
-                var e = (IEnumerator)CoreAudio.NewEnumerator();
-                ICollection all; int n;
+                e = (IEnumerator)CoreAudio.NewEnumerator();
+                int n;
                 if (e.EnumAudioEndpoints(1, 1, out all) != 0 || all.GetCount(out n) != 0) return list;
                 for (int i = 0; i < n; i++)
                 {
-                    IDevice d; string id, name = null; IStore store; Variant v;
-                    if (all.Item(i, out d) != 0 || d.GetId(out id) != 0) continue;
-                    var key = new Key { Id = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), Pid = 14 };
-                    if (d.OpenPropertyStore(0, out store) == 0 && store.GetValue(ref key, out v) == 0)
+                    IDevice d = null;
+                    IStore store = null;
+                    try
                     {
-                        if (v.Type == 31) name = Marshal.PtrToStringUni(v.P1);
-                        PropVariantClear(ref v);
+                        string id, name = null; Variant v;
+                        if (all.Item(i, out d) != 0 || d == null || d.GetId(out id) != 0) continue;
+                        var key = new Key { Id = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), Pid = 14 };
+                        if (d.OpenPropertyStore(0, out store) == 0 && store != null && store.GetValue(ref key, out v) == 0)
+                        {
+                            if (v.Type == 31) name = Marshal.PtrToStringUni(v.P1);
+                            PropVariantClear(ref v);
+                        }
+                        list.Add(new KeyValuePair<string, string>(id, Typography.Safe(name ?? "Microphone")));
                     }
-                    list.Add(new KeyValuePair<string, string>(id, Typography.Safe(name ?? "Microphone")));
+                    finally { ReleaseCom(store); ReleaseCom(d); }
                 }
             }
             catch (Exception ex) { Program.Log("Microphone list: " + ex.Message); }
+            finally { ReleaseCom(all); ReleaseCom(e); }
             return list;
         }
 
@@ -95,20 +109,24 @@ namespace MacDock
             public ICapture Capture;
             public bool Loopback, Lost;
             public string Wanted, Id; // Wanted null: follow the default device
+            public DateTime RetryAt;
+            public int BackoffSec;
             readonly short[] ring = new short[Rate * 2]; // one second, stereo
             int head, count;
 
             public void Pull()
             {
+                ICapture cap = Capture;
+                if (Lost || cap == null) return;
                 int packet;
                 int hr;
-                while ((hr = Capture.GetNextPacketSize(out packet)) == 0 && packet > 0)
+                while ((hr = cap.GetNextPacketSize(out packet)) == 0 && packet > 0)
                 {
                     IntPtr data; int frames, flags; long a, b;
-                    if (Capture.GetBuffer(out data, out frames, out flags, out a, out b) != 0) return;
+                    if (cap.GetBuffer(out data, out frames, out flags, out a, out b) != 0) return;
                     var s = new short[frames * 2];
                     if ((flags & 2) == 0) Marshal.Copy(data, s, 0, s.Length); // 2: silent
-                    Capture.ReleaseBuffer(frames);
+                    cap.ReleaseBuffer(frames);
                     lock (ring)
                         foreach (short x in s)
                         {
@@ -121,7 +139,13 @@ namespace MacDock
 
             public void Close()
             {
-                try { Client.Stop(); Marshal.ReleaseComObject(Capture); Marshal.ReleaseComObject(Client); } catch { }
+                ICapture cap = Capture;
+                IClient cli = Client;
+                Capture = null;
+                Client = null;
+                if (cli != null) try { cli.Stop(); } catch { }
+                ReleaseCom(cap);
+                ReleaseCom(cli);
             }
 
             public void Clear() { lock (ring) head = count = 0; }
@@ -148,15 +172,24 @@ namespace MacDock
 
         public RecMixer(bool system, bool mic, string micId)
         {
-            var e = (IEnumerator)CoreAudio.NewEnumerator();
-            if (system) Open(e, true, null);
-            if (mic) Open(e, false, micId);
+            IEnumerator e = (IEnumerator)CoreAudio.NewEnumerator();
+            try
+            {
+                if (system) Open(e, true, null);
+                if (mic) Open(e, false, micId);
+            }
+            finally { ReleaseCom(e); }
             pump = new Thread(() =>
             {
                 for (int tick = 1; !stop; tick++)
                 {
                     if (tick % 100 == 0) try { Follow(); } catch (Exception ex) { Program.Log("Recorder audio device: " + ex.Message); }
-                    foreach (Source s in sources) try { s.Pull(); } catch { }
+                    foreach (Source s in sources)
+                    {
+                        if (s.Lost || s.Capture == null) continue;
+                        try { s.Pull(); }
+                        catch (Exception ex) { s.Lost = true; Program.Log("Recorder audio pull: " + ex.Message); }
+                    }
                     Thread.Sleep(10);
                 }
             }) { IsBackground = true, Name = "recorder audio", Priority = ThreadPriority.AboveNormal };
@@ -166,16 +199,44 @@ namespace MacDock
         // About once a second: headphones plugged in or the output switched mid-recording must not silence the rest.
         void Follow()
         {
-            var e = (IEnumerator)CoreAudio.NewEnumerator();
-            foreach (Source s in sources)
+            IEnumerator e = (IEnumerator)CoreAudio.NewEnumerator();
+            try
             {
-                IDevice d; string id;
-                if (!s.Lost && s.Wanted != null) continue;
-                if (e.GetDefaultAudioEndpoint(s.Loopback ? 0 : 1, 0, out d) != 0 || d.GetId(out id) != 0) continue;
-                if (!s.Lost && id == s.Id) continue;
-                s.Close();
-                s.Lost = !Connect(e, s);
+                DateTime now = DateTime.UtcNow;
+                foreach (Source s in sources)
+                {
+                    if (s.Lost)
+                    {
+                        if (now < s.RetryAt) continue;
+                    }
+                    else
+                    {
+                        if (s.Wanted != null) continue;
+                        IDevice d = null;
+                        string id = null;
+                        try
+                        {
+                            if (e.GetDefaultAudioEndpoint(s.Loopback ? 0 : 1, 0, out d) != 0 || d == null || d.GetId(out id) != 0) continue;
+                        }
+                        finally { ReleaseCom(d); }
+                        if (id == s.Id) continue;
+                    }
+                    s.Close();
+                    if (Connect(e, s))
+                    {
+                        s.Lost = false;
+                        s.BackoffSec = 0;
+                        s.RetryAt = DateTime.MinValue;
+                    }
+                    else
+                    {
+                        s.Lost = true;
+                        s.BackoffSec = s.BackoffSec <= 0 ? 2 : Math.Min(s.BackoffSec * 2, 16);
+                        s.RetryAt = now.AddSeconds(s.BackoffSec);
+                    }
+                }
             }
+            finally { ReleaseCom(e); }
         }
 
         void Open(IEnumerator e, bool loopback, string id)
@@ -186,13 +247,14 @@ namespace MacDock
 
         bool Connect(IEnumerator e, Source s)
         {
+            s.Close();
             bool loopback = s.Loopback;
             string id = s.Wanted;
             IntPtr format = IntPtr.Zero;
+            IDevice d = null;
             string what = loopback ? "System audio" : "Microphone";
             try
             {
-                IDevice d = null;
                 if (!loopback && id != null && e.GetDevice(id, out d) != 0) d = null;
                 if (d == null && e.GetDefaultAudioEndpoint(loopback ? 0 : 1, 0, out d) != 0) throw new InvalidOperationException("no device");
                 Guid iid = typeof(IClient).GUID; object o;
@@ -212,11 +274,16 @@ namespace MacDock
             }
             catch (Exception ex)
             {
+                s.Close();
                 Program.Log("Recorder " + what + ": " + ex.Message);
                 Warning = what + " is unavailable" + (ex is UnauthorizedAccessException ? " (Windows privacy settings)" : "");
                 return false;
             }
-            finally { if (format != IntPtr.Zero) Marshal.FreeCoTaskMem(format); }
+            finally
+            {
+                ReleaseCom(d);
+                if (format != IntPtr.Zero) Marshal.FreeCoTaskMem(format);
+            }
         }
 
         public void Flush() { foreach (Source s in sources) s.Clear(); }

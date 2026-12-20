@@ -287,31 +287,41 @@ namespace MacDock
             return sb.ToString();
         }
 
+        static KeyValuePair<string, string>? MatchLocked(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            string existing;
+            if (Names.TryGetValue(id, out existing)) return null;
+            string flat = Squash(id);
+            if (flat.Length < 4) return null;
+            KeyValuePair<string, string>? best = null;
+            int bestLen = 0;
+            foreach (var app in Apps)
+            {
+                string n = Squash(app.Key);
+                if (n.Length < 4 || flat.IndexOf(n, StringComparison.Ordinal) < 0) continue;
+                if (best == null || n.Length > bestLen) { best = app; bestLen = n.Length; }
+            }
+            return best;
+        }
+
         // An id Windows doesn't list (a toast sender like "WhatsApp.Root") matched to the AppsFolder app whose name it contains.
         public static KeyValuePair<string, string>? Match(string id)
         {
-            string flat = Squash(id);
-            lock (Names)
-            {
-                if (Names.ContainsKey(id)) return null;
-                KeyValuePair<string, string>? best = null;
-                foreach (var app in Apps)
-                {
-                    string n = Squash(app.Key);
-                    if (n.Length < 4 || flat.IndexOf(n, StringComparison.Ordinal) < 0) continue;
-                    if (best == null || n.Length > Squash(best.Value.Key).Length) best = app;
-                }
-                return best;
-            }
+            if (string.IsNullOrEmpty(id)) return null;
+            lock (Names) return MatchLocked(id);
         }
 
         public static string NameFor(string id)
         {
             if (string.IsNullOrEmpty(id)) return "";
             string name;
-            lock (Names) if (Names.TryGetValue(id, out name)) return name;
-            var match = Match(id);
-            if (match != null) return match.Value.Key;
+            lock (Names)
+            {
+                if (Names.TryGetValue(id, out name)) return name;
+                KeyValuePair<string, string>? match = MatchLocked(id);
+                if (match.HasValue) return match.Value.Key;
+            }
 
             // Fall back to something readable from the id itself.
             string tail = id;
@@ -560,11 +570,12 @@ namespace MacDock
                 if (a.Success) activation = a.Groups[1].Value;
             }
 
+            KeyValuePair<string, string>? matched = AppDirectory.Match(appId);
             var info = new NotificationInfo
             {
                 Id = id,
                 App = AppDirectory.NameFor(appId),
-                AppId = AppDirectory.Match(appId) != null ? AppDirectory.Match(appId).Value.Value : appId,
+                AppId = matched.HasValue ? matched.Value.Value : appId,
                 Title = texts[0],
                 Body = texts.Count > 1 ? string.Join(" ", texts.Skip(1)) : "",
                 Launch = launch,

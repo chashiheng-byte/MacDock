@@ -114,7 +114,21 @@ namespace MacDock
             stopped = true;
             if (tick != null) { try { tick.Stop(); tick.Dispose(); } catch { } tick = null; }
             if (fgHook != IntPtr.Zero) { try { UnhookWinEvent(fgHook); } catch { } fgHook = IntPtr.Zero; }
+            DeskWindow[] all = windows.ToArray();
             windows.Clear();
+            foreach (DeskWindow w in all)
+            {
+                if (w == null) continue;
+                try
+                {
+                    if (!w.IsDisposed)
+                    {
+                        if (w.IsHandleCreated) w.Close();
+                        if (!w.IsDisposed) w.Dispose();
+                    }
+                }
+                catch { }
+            }
         }
 
         static void Load()

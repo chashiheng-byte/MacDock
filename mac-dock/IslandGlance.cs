@@ -39,37 +39,50 @@ namespace MacDock
         [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
 
         public static volatile GlanceData Data = new GlanceData();
-        static volatile int wanted;
-        static bool started;
+        static readonly System.Diagnostics.Stopwatch mono = System.Diagnostics.Stopwatch.StartNew();
+        static long wantedMs = -10000;
+        static int started;
+        static int sleeping;
         static readonly System.Threading.AutoResetEvent kick = new System.Threading.AutoResetEvent(false);
 
         // Called on every layout pass while the panel is open; sampling stops 2 s after the last call.
         public static void Want()
         {
-            bool idle = Environment.TickCount - wanted > 2000;
-            wanted = Environment.TickCount;
-            if (!started)
+            long now = mono.ElapsedMilliseconds;
+            System.Threading.Interlocked.Exchange(ref wantedMs, now);
+            if (System.Threading.Interlocked.CompareExchange(ref started, 1, 0) == 0)
             {
-                started = true;
                 var t = new System.Threading.Thread(Run) { IsBackground = true, Priority = System.Threading.ThreadPriority.BelowNormal };
                 t.Start();
             }
-            else if (idle) kick.Set();
+            else if (System.Threading.Interlocked.CompareExchange(ref sleeping, 0, 0) != 0)
+            {
+                kick.Set();
+            }
         }
 
         static void Run()
         {
             long lastIdle = 0, lastTotal = 0, rx0 = 0, tx0 = 0;
-            var clock = System.Diagnostics.Stopwatch.StartNew();
             long lastAt = -100000, btAt = -100000;
             var bt = new List<BtBattery>();
             while (true)
             {
-                if (Environment.TickCount - wanted > 2000) { kick.WaitOne(); continue; }
+                if (mono.ElapsedMilliseconds - System.Threading.Interlocked.Read(ref wantedMs) > 2000)
+                {
+                    System.Threading.Interlocked.Exchange(ref sleeping, 1);
+                    if (mono.ElapsedMilliseconds - System.Threading.Interlocked.Read(ref wantedMs) > 2000)
+                    {
+                        kick.WaitOne();
+                        System.Threading.Interlocked.Exchange(ref sleeping, 0);
+                        continue;
+                    }
+                    System.Threading.Interlocked.Exchange(ref sleeping, 0);
+                }
                 try
                 {
                     var d = new GlanceData();
-                    long now = clock.ElapsedMilliseconds;
+                    long now = mono.ElapsedMilliseconds;
                     bool fresh = now - lastAt > 3000; // after a pause the old counters would give an average, not "now"
                     long idle, kernel, user, rx = 0, tx = 0;
                     if (GetSystemTimes(out idle, out kernel, out user))
@@ -99,7 +112,7 @@ namespace MacDock
                     {
                         btAt = now;
                         bt = BtBatteries.Read();
-                        d.Bt = bt;
+                        Data = new GlanceData { Cpu = d.Cpu, Ram = d.Ram, Gpu = d.Gpu, Down = d.Down, Up = d.Up, Bt = bt, Uses = d.Uses };
                     }
                     System.Threading.Thread.Sleep(fresh ? 400 : 1000);
                 }
@@ -233,19 +246,22 @@ namespace MacDock
 
             if (d.Bt.Count > 0)
             {
-                var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-                int n = Math.Min(3, d.Bt.Count);
-                float bw = card.Width / n, cy = top + GlanceRowH + BtRowH / 2f - 2;
-                for (int i = 0; i < n; i++)
+                using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                using (var fmtFar = new StringFormat(fmt) { Alignment = StringAlignment.Far })
                 {
-                    float x = card.Left + i * bw;
-                    int pct = d.Bt[i].Percent;
-                    Color c = pct <= 20 ? Color.FromArgb(255, 69, 58) : Color.FromArgb(48, 209, 88);
-                    IslandSharp.Cc(g, "bluetooth", x + 16 * Ds, cy, 0.55f * Ds, A(Color.FromArgb(150, 255, 255, 255), alpha));
-                    string pc = pct + "%";
-                    g.DrawStringAA(d.Bt[i].Name, Typography.FontFor(nameFont, d.Bt[i].Name), gray, new RectangleF(x + 25 * Ds, cy - BtRowH / 2f, bw - 70 * Ds, BtRowH), fmt);
-                    using (var cb = new SolidBrush(A(c, alpha)))
-                        g.DrawStringAA(pc, nameFont, cb, new RectangleF(x + bw - 44 * Ds, cy - BtRowH / 2f, 42 * Ds, BtRowH), new StringFormat(fmt) { Alignment = StringAlignment.Far });
+                    int n = Math.Min(3, d.Bt.Count);
+                    float bw = card.Width / n, cy = top + GlanceRowH + BtRowH / 2f - 2;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float x = card.Left + i * bw;
+                        int pct = d.Bt[i].Percent;
+                        Color c = pct <= 20 ? Color.FromArgb(255, 69, 58) : Color.FromArgb(48, 209, 88);
+                        IslandSharp.Cc(g, "bluetooth", x + 16 * Ds, cy, 0.55f * Ds, A(Color.FromArgb(150, 255, 255, 255), alpha));
+                        string pc = pct + "%";
+                        g.DrawStringAA(d.Bt[i].Name, Typography.FontFor(nameFont, d.Bt[i].Name), gray, new RectangleF(x + 25 * Ds, cy - BtRowH / 2f, bw - 70 * Ds, BtRowH), fmt);
+                        using (var cb = new SolidBrush(A(c, alpha)))
+                            g.DrawStringAA(pc, nameFont, cb, new RectangleF(x + bw - 44 * Ds, cy - BtRowH / 2f, 42 * Ds, BtRowH), fmtFar);
+                    }
                 }
             }
             return total;

@@ -44,6 +44,12 @@ namespace MacDock
             return m.Success && Version.TryParse(m.Value, out v) ? v : null;
         }
 
+        static Version NormalizeVersion(Version v)
+        {
+            if (v == null) return null;
+            return new Version(v.Major, v.Minor, v.Build < 0 ? 0 : v.Build, v.Revision < 0 ? 0 : v.Revision);
+        }
+
         // The installer and its SHA-256 from the release JSON (GitHub's asset "digest", else the SHA256SUMS.txt asset).
         // Only addresses under this project's own release downloads are accepted.
         internal static Release Pick(string json)
@@ -101,7 +107,7 @@ namespace MacDock
             Release r = Pick(Get(Api));
             Version latest = r == null ? null : Parse(r.Tag), cur = Parse(Application.ProductVersion);
             if (latest == null) throw new Exception("no release found");
-            if (cur != null && latest <= cur) { Thread.Sleep(2000); UpdateToast.Post(AppLanguage.Format("MacDock {0} is up to date.", cur)); return; }
+            if (cur != null && NormalizeVersion(latest) <= NormalizeVersion(cur)) { Thread.Sleep(2000); UpdateToast.Post(AppLanguage.Format("MacDock {0} is up to date.", cur)); return; }
             if (r.Url == null) throw new Exception("the release has no " + Setup);
             if (r.Sha == null && r.SumsUrl != null) r.Sha = FromSums(Get(r.SumsUrl));
             if (r.Sha == null) throw new Exception("the release states no SHA-256 for the installer");
@@ -112,12 +118,22 @@ namespace MacDock
             string file = Path.Combine(dir, "MacDock-Setup-" + latest + ".exe");
             if (!File.Exists(file) || !Matches(file, r.Sha))
             {
-                using (var wc = new WebClient())
+                string part = file + "." + Guid.NewGuid().ToString("N") + ".part";
+                try
                 {
-                    wc.Headers[HttpRequestHeader.UserAgent] = "MacDock-Updater";
-                    wc.DownloadFile(r.Url, file);
+                    using (var wc = new WebClient())
+                    {
+                        wc.Headers[HttpRequestHeader.UserAgent] = "MacDock-Updater";
+                        wc.DownloadFile(r.Url, part);
+                    }
+                    if (!Matches(part, r.Sha)) throw new Exception("the download did not match its checksum and was removed");
+                    if (File.Exists(file)) File.Replace(part, file, null);
+                    else File.Move(part, file);
                 }
-                if (!Matches(file, r.Sha)) { File.Delete(file); throw new Exception("the download did not match its checksum and was removed"); }
+                finally
+                {
+                    try { if (File.Exists(part)) File.Delete(part); } catch { }
+                }
             }
             UpdateToast.Dismiss();
             Offer(file, latest.ToString(), r.Sha);

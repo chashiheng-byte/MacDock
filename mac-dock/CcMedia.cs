@@ -53,16 +53,27 @@ namespace MacDock
         public static bool IsBrowser(string id) { return Generic(id); }
         public static string SiteNow() { return Site(); }
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null && Marshal.IsComObject(o)) try { Marshal.ReleaseComObject(o); } catch { }
+        }
+
         // True when the Start menu's app list can open this id.
         public static bool Installed(string id)
         {
+            object shell = null, folder = null, item = null;
             try
             {
                 Type type = Type.GetTypeFromProgID("Shell.Application");
-                object folder = type.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, Activator.CreateInstance(type), new object[] { "shell:AppsFolder" });
-                return folder.GetType().InvokeMember("ParseName", System.Reflection.BindingFlags.InvokeMethod, null, folder, new object[] { id }) != null;
+                if (type == null) return false;
+                shell = Activator.CreateInstance(type);
+                folder = type.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { "shell:AppsFolder" });
+                if (folder == null) return false;
+                item = folder.GetType().InvokeMember("ParseName", System.Reflection.BindingFlags.InvokeMethod, null, folder, new object[] { id });
+                return item != null;
             }
             catch { return false; }
+            finally { ReleaseCom(item); ReleaseCom(folder); ReleaseCom(shell); }
         }
 
         delegate bool EachWindow(IntPtr window, IntPtr state);
@@ -101,15 +112,26 @@ namespace MacDock
         static string AppIdByName(string name, Type type, object folder)
         {
             const System.Reflection.BindingFlags Get = System.Reflection.BindingFlags.GetProperty, Call = System.Reflection.BindingFlags.InvokeMethod;
-            object items = folder.GetType().InvokeMember("Items", Call, null, folder, null);
-            int count = (int)items.GetType().InvokeMember("Count", Get, null, items, null);
-            for (int i = 0; i < count; i++)
+            object items = null;
+            try
             {
-                object it = items.GetType().InvokeMember("Item", Call, null, items, new object[] { i });
-                if (name.Equals(it.GetType().InvokeMember("Name", Get, null, it, null) as string, StringComparison.OrdinalIgnoreCase))
-                    return it.GetType().InvokeMember("Path", Get, null, it, null) as string;
+                items = folder.GetType().InvokeMember("Items", Call, null, folder, null);
+                if (items == null) return null;
+                int count = (int)items.GetType().InvokeMember("Count", Get, null, items, null);
+                for (int i = 0; i < count; i++)
+                {
+                    object it = null;
+                    try
+                    {
+                        it = items.GetType().InvokeMember("Item", Call, null, items, new object[] { i });
+                        if (it != null && name.Equals(it.GetType().InvokeMember("Name", Get, null, it, null) as string, StringComparison.OrdinalIgnoreCase))
+                            return it.GetType().InvokeMember("Path", Get, null, it, null) as string;
+                    }
+                    finally { ReleaseCom(it); }
+                }
+                return null;
             }
-            return null;
+            finally { ReleaseCom(items); }
         }
 
         static string Pretty(string id)
@@ -129,29 +151,50 @@ namespace MacDock
         static void Read(string id)
         {
             string name = null; Bitmap icon = null;
+            object shell = null, folder = null, item = null;
             try
             {
                 Type type = Type.GetTypeFromProgID("Shell.Application");
-                object shell = Activator.CreateInstance(type);
-                object folder = type.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { "shell:AppsFolder" });
-                string app = id.StartsWith(Web) ? AppIdByName(id.Substring(Web.Length), type, folder) : id;
-                object item = app == null ? null : folder.GetType().InvokeMember("ParseName", System.Reflection.BindingFlags.InvokeMethod, null, folder, new object[] { app });
-                if (item != null)
+                if (type != null)
                 {
-                    name = (string)item.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, item, null);
-                    icon = ShellIcons.Load(ShellIcons.AppsFolderPrefix + app, 64);
+                    shell = Activator.CreateInstance(type);
+                    folder = type.InvokeMember("NameSpace", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { "shell:AppsFolder" });
+                    string app = folder == null ? null : (id.StartsWith(Web) ? AppIdByName(id.Substring(Web.Length), type, folder) : id);
+                    item = app == null ? null : folder.GetType().InvokeMember("ParseName", System.Reflection.BindingFlags.InvokeMethod, null, folder, new object[] { app });
+                    if (item != null)
+                    {
+                        name = (string)item.GetType().InvokeMember("Name", System.Reflection.BindingFlags.GetProperty, null, item, null);
+                        icon = ShellIcons.Load(ShellIcons.AppsFolderPrefix + app, 64);
+                    }
                 }
             }
             catch { }
+            finally { ReleaseCom(item); ReleaseCom(folder); ReleaseCom(shell); }
             if (icon == null && id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                Process[] running = null;
                 try
                 {
-                    Process[] running = Process.GetProcessesByName(id.Substring(0, id.Length - 4));
-                    if (running.Length > 0)
-                        using (Icon ic = Icon.ExtractAssociatedIcon(running[0].MainModule.FileName)) icon = ic.ToBitmap();
-                    foreach (Process p in running) p.Dispose();
+                    running = Process.GetProcessesByName(id.Substring(0, id.Length - 4));
+                    for (int i = 0; i < running.Length && icon == null; i++)
+                    {
+                        try
+                        {
+                            string file = running[i].MainModule.FileName;
+                            using (Icon ic = Icon.ExtractAssociatedIcon(file))
+                                if (ic != null) icon = ic.ToBitmap();
+                        }
+                        catch { }
+                    }
                 }
                 catch { }
+                finally
+                {
+                    if (running != null)
+                        foreach (Process p in running)
+                            try { p.Dispose(); } catch { }
+                }
+            }
             lock (known)
                 known[id] = new App { Name = string.IsNullOrEmpty(name) ? Pretty(id) : name, Icon = icon };
         }

@@ -5,6 +5,7 @@ use crate::sys::*;
 use crate::util::*;
 use std::result::Result::Ok;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::Arc;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -15,10 +16,71 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 static GAMEBAR_REC: AtomicBool = AtomicBool::new(false);
 static FFMPEG_PID: AtomicIsize = AtomicIsize::new(0);
-static FFMPEG_IN: std::sync::Mutex<Option<std::process::ChildStdin>> = std::sync::Mutex::new(None);
+static FFMPEG_REC: std::sync::Mutex<Option<FfmpegCtrl>> = std::sync::Mutex::new(None);
+
+struct FfmpegCtrl {
+    pid: isize,
+    stop: Arc<AtomicBool>,
+    stdin: Option<std::process::ChildStdin>,
+    dead: Arc<AtomicBool>,
+}
+
+impl FfmpegCtrl {
+    fn request_stop(&mut self) {
+        use std::io::Write;
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"q\n");
+            let _ = stdin.flush();
+        }
+    }
+}
+
+impl Drop for FfmpegCtrl {
+    fn drop(&mut self) {
+        if !self.dead.load(Ordering::Acquire) {
+            self.request_stop();
+        }
+    }
+}
+
+struct FfmpegChild {
+    child: std::process::Child,
+    reaped: bool,
+}
+
+impl FfmpegChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        let res = self.child.try_wait()?;
+        if res.is_some() {
+            self.reaped = true;
+        }
+        Ok(res)
+    }
+
+    fn kill_and_wait(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            self.reaped = true;
+        }
+    }
+}
+
+impl Drop for FfmpegChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+            self.reaped = true;
+        }
+    }
+}
 
 pub fn recording() -> bool {
-    GAMEBAR_REC.load(Ordering::Relaxed) || FFMPEG_PID.load(Ordering::Relaxed) != 0
+    GAMEBAR_REC.load(Ordering::Relaxed) || FFMPEG_PID.load(Ordering::Acquire) != 0
 }
 
 fn dir() -> std::path::PathBuf {
@@ -97,17 +159,17 @@ fn find_ffmpeg() -> Option<std::path::PathBuf> {
 }
 
 pub fn toggle_record() {
-    use std::io::Write;
     if GAMEBAR_REC.swap(false, Ordering::SeqCst) {
         key_combo_vk(&[VK_LWIN, VK_MENU], VK_R);
         return;
     }
-    if FFMPEG_PID.load(Ordering::Relaxed) != 0 {
-        FFMPEG_PID.store(0, Ordering::Relaxed);
-        if let Some(mut stdin) = FFMPEG_IN.lock().unwrap().take() {
-            let _ = stdin.write_all(b"q");
-            let _ = stdin.flush();
-        }
+    if let Some(mut ctrl) = FFMPEG_REC.lock().unwrap().take() {
+        let _ = FFMPEG_PID.compare_exchange(ctrl.pid, 0, Ordering::SeqCst, Ordering::Relaxed);
+        ctrl.request_stop();
+        toast("Recording saved");
+        return;
+    }
+    if FFMPEG_PID.swap(0, Ordering::SeqCst) != 0 {
         toast("Recording saved");
         return;
     }
@@ -124,16 +186,47 @@ pub fn toggle_record() {
                 .args(["-y", "-f", "gdigrab", "-framerate", "30", "-i", "desktop", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
                 .arg(&path)
                 .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
                 .creation_flags(0x0800_0000)
                 .spawn();
             match child {
                 Ok(mut c) => {
-                    FFMPEG_PID.store(c.id() as isize, Ordering::Relaxed);
-                    *FFMPEG_IN.lock().unwrap() = c.stdin.take();
-                    // reap when it exits so the tile flips back even if ffmpeg dies
+                    let pid = c.id() as isize;
+                    let stdin = c.stdin.take();
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let dead = Arc::new(AtomicBool::new(false));
+                    FFMPEG_PID.store(pid, Ordering::Release);
+                    *FFMPEG_REC.lock().unwrap() = Some(FfmpegCtrl { pid, stop: stop.clone(), stdin, dead: dead.clone() });
+                    let mut proc = FfmpegChild { child: c, reaped: false };
+                    // reap when it exits, and force-kill if it ignores "q\n" past the timeout
                     std::thread::spawn(move || {
-                        let _ = c.wait();
-                        FFMPEG_PID.store(0, Ordering::Relaxed);
+                        let mut asked: Option<std::time::Instant> = None;
+                        loop {
+                            match proc.try_wait() {
+                                Ok(Some(_)) => break,
+                                Ok(None) => {
+                                    if stop.load(Ordering::SeqCst)
+                                        && asked.get_or_insert_with(std::time::Instant::now).elapsed() >= std::time::Duration::from_secs(5)
+                                    {
+                                        proc.kill_and_wait();
+                                        break;
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(100));
+                                }
+                                Err(_) => {
+                                    proc.kill_and_wait();
+                                    break;
+                                }
+                            }
+                        }
+                        dead.store(true, Ordering::Release);
+                        let _ = FFMPEG_PID.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::Relaxed);
+                        if let Ok(mut g) = FFMPEG_REC.lock() {
+                            if g.as_ref().map(|r| r.pid == pid).unwrap_or(false) {
+                                *g = None;
+                            }
+                        }
                     });
                     toast("Recording started");
                 }

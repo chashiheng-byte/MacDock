@@ -62,7 +62,9 @@ namespace MacDock
             ClosePanel();
             IslandSheet.HandBack = TakeBack;
             IslandSheet.BackToStack = () => ReturnToStack(id, w, h);
-            IslandSheet.Open(id, w, h, (int)CompactW, IdleH, Ds).KeepStack(shot);
+            IslandSheet sheet = IslandSheet.Open(id, w, h, (int)CompactW, IdleH, Ds);
+            if (sheet != null) sheet.KeepStack(shot);
+            else if (shot != null) shot.Dispose();
             Wake();
         }
 
@@ -706,7 +708,8 @@ namespace MacDock
                 var r = new RectangleF(p.Right - 18 - 74 * Ds, back.Top, 74 * Ds, back.Height);
                 Round(g, r, r.Height / 2, shown.ActionEnabled ? A(shown.Tint, a) : A(Color.FromArgb(36, 255, 255, 255), a));
                 Say(g, shown.ActionLabel, Row, shown.ActionEnabled ? A(Color.White, a) : Faint(a), r, StringAlignment.Center);
-                AddRoundHit(Rectangle.Round(r), () => shown.Act());
+                if (shown.ActionEnabled)
+                    AddRoundHit(Rectangle.Round(r), () => { if (shown.ActionEnabled) shown.Act(); });
             }
             else if (shown.HasPlus)
             {

@@ -221,15 +221,19 @@ namespace MacDock
 
         void Play()
         {
-            var clock = Stopwatch.StartNew();
-            for (int at = 0, n = 0; Recording && at < TestAudio.Length; at += Chunk, n++)
+            try
             {
-                while (clock.ElapsedMilliseconds < (n + 1) * 50) Thread.Sleep(2);
-                var bytes = new byte[Math.Min(Chunk, TestAudio.Length - at)];
-                Array.Copy(TestAudio, at, bytes, 0, bytes.Length);
-                Hear(bytes);
+                var clock = Stopwatch.StartNew();
+                for (int at = 0, n = 0; Recording && at < TestAudio.Length; at += Chunk, n++)
+                {
+                    while (clock.ElapsedMilliseconds < (n + 1) * 50) Thread.Sleep(2);
+                    var bytes = new byte[Math.Min(Chunk, TestAudio.Length - at)];
+                    Array.Copy(TestAudio, at, bytes, 0, bytes.Length);
+                    Hear(bytes);
+                }
             }
-            End();
+            catch (Exception e) { Program.Log("Dictation playback: " + e.Message); }
+            finally { End(); }
         }
 
         void Record(IntPtr h)
@@ -262,16 +266,21 @@ namespace MacDock
             catch (Exception e) { Program.Log("Dictation microphone: " + e.Message); }
             finally
             {
-                waveInReset(h);
+                try { waveInReset(h); } catch (Exception e) { Program.Log("Dictation waveInReset: " + e.Message); }
                 foreach (IntPtr p in headers)
                 {
                     if (p == IntPtr.Zero) continue;
-                    waveInUnprepareHeader(h, p, size);
-                    Marshal.FreeHGlobal(((HDR)Marshal.PtrToStructure(p, typeof(HDR))).data);
-                    Marshal.FreeHGlobal(p);
+                    try
+                    {
+                        waveInUnprepareHeader(h, p, size);
+                        IntPtr dataPtr = ((HDR)Marshal.PtrToStructure(p, typeof(HDR))).data;
+                        if (dataPtr != IntPtr.Zero) Marshal.FreeHGlobal(dataPtr);
+                    }
+                    catch (Exception e) { Program.Log("Dictation waveIn cleanup: " + e.Message); }
+                    finally { Marshal.FreeHGlobal(p); }
                 }
-                waveInClose(h);
-                End();
+                try { waveInClose(h); } catch (Exception e) { Program.Log("Dictation waveInClose: " + e.Message); }
+                try { End(); } catch (Exception e) { Program.Log("Dictation end: " + e.Message); }
             }
         }
 
@@ -341,21 +350,44 @@ namespace MacDock
         void Close()
         {
             string draft = "";
-            if (streaming && phrase.Length > 0 && stream == null && cli == null) { SherpaDictation.Load(); Stream(null); }
-            if (stream != null) { draft = stream.Finish(); if (draft.Length == 0) draft = streamed; stream.Dispose(); stream = null; }
-            if (phrase.Length > 0 && (voiced >= 6 || streamed.Length > 0)) // under 0.3 s of sound is a click or a breath, which Whisper turns into words
-                lock (gate)
+            try
+            {
+                if (streaming && phrase.Length > 0 && stream == null && cli == null) { SherpaDictation.Load(); Stream(null); }
+                if (stream != null)
                 {
-                    if (!cancelled) { phrases.Enqueue(phrase.ToArray()); ends.Enqueue(Environment.TickCount); starts.Enqueue(phraseStart); drafts.Enqueue(draft); preview = null; sent++; Monitor.PulseAll(gate); }
+                    SherpaDictation st = stream;
+                    stream = null;
+                    try
+                    {
+                        draft = st.Finish();
+                        if (draft.Length == 0) draft = streamed;
+                    }
+                    finally { st.Dispose(); }
                 }
-            phrase.SetLength(0); voiced = 0; streamed = "";
+                if (phrase.Length > 0 && (voiced >= 6 || streamed.Length > 0)) // under 0.3 s of sound is a click or a breath, which Whisper turns into words
+                    lock (gate)
+                    {
+                        if (!cancelled) { phrases.Enqueue(phrase.ToArray()); ends.Enqueue(Environment.TickCount); starts.Enqueue(phraseStart); drafts.Enqueue(draft); preview = null; sent++; Monitor.PulseAll(gate); }
+                    }
+            }
+            finally
+            {
+                phrase.SetLength(0); voiced = 0; streamed = "";
+            }
         }
 
         void End()
         {
-            Close();
-            if (sent == 0) Program.Log("Dictation: no speech picked up (loudest level " + (int)loudest + " of 32767)");
-            lock (gate) { recording = false; phrases.Enqueue(null); Monitor.PulseAll(gate); } // null: the end
+            try
+            {
+                Close();
+                if (sent == 0) Program.Log("Dictation: no speech picked up (loudest level " + (int)loudest + " of 32767)");
+            }
+            catch (Exception e) { Program.Log("Dictation end: " + e.Message); }
+            finally
+            {
+                lock (gate) { recording = false; phrases.Enqueue(null); Monitor.PulseAll(gate); } // null: the end
+            }
         }
 
         // ---------- transcription ----------
@@ -534,8 +566,9 @@ namespace MacDock
 
         string RunCli(byte[] audio, int context)
         {
-            string wav = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "scratch", "dictation.wav");
-            Directory.CreateDirectory(Path.GetDirectoryName(wav));
+            string dir = Path.Combine(Path.GetTempPath(), "MacDockDictation");
+            Directory.CreateDirectory(dir);
+            string wav = Path.Combine(dir, "dictation-" + Guid.NewGuid().ToString("N") + ".wav");
             try
             {
                 File.WriteAllBytes(wav, audio);
@@ -550,7 +583,7 @@ namespace MacDock
                     return output.Result;
                 }
             }
-            finally { try { File.Delete(wav); } catch { } }
+            finally { try { if (File.Exists(wav)) File.Delete(wav); } catch { } }
         }
     }
 }

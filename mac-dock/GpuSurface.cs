@@ -46,22 +46,46 @@ namespace MacDock
 
         [DllImport("d2d1.dll")] static extern int D2D1CreateFactory(int type, ref Guid iid, IntPtr options, out IFactory factory);
 
+        const int D2DERR_RECREATE_TARGET = unchecked((int)0x8899000C);
+        const int DXGI_ERROR_DEVICE_REMOVED = unchecked((int)0x887A0005);
+        const int DXGI_ERROR_DEVICE_HUNG = unchecked((int)0x887A0006);
+        const int DXGI_ERROR_DEVICE_RESET = unchecked((int)0x887A0007);
+
         public static bool Off;     // performance test: measure the old CPU path
-        static bool broken;         // set after a failure: stay on the CPU path
+        static bool broken;         // set after an unrecoverable failure: stay on the CPU path
         static IFactory factory;
+        static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         public static bool Wanted { get { return !Off && SetCfg.GetBool("gpu-render", true); } }
         public static bool Usable { get { return !broken && Wanted; } }
 
         ITarget target;
         IntPtr hwnd;
         SizeU size;
+        long retryAfterMs;
+        int lostStreak;
         sealed class Tex { public Bitmap Source; public IntPtr Ptr; }
         readonly Tex a = new Tex(), b = new Tex();
+
+        static bool IsDeviceLost(int hr)
+        {
+            return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG;
+        }
 
         static void Fail(string what, int hr)
         {
             broken = true;
             Program.Log("GPU drawing off, using CPU drawing: " + what + " 0x" + hr.ToString("X8"));
+        }
+
+        void Recover(string what, int hr)
+        {
+            Release();
+            lostStreak++;
+            int shift = Math.Min(4, lostStreak - 1);
+            long delayMs = Math.Min(5000, 250L << shift);
+            retryAfterMs = clock.ElapsedMilliseconds + delayMs;
+            if (lostStreak == 1 || lostStreak == 5 || lostStreak % 20 == 0)
+                Program.Log("GPU device lost (" + what + " 0x" + hr.ToString("X8") + "), retrying in " + delayMs + " ms");
         }
 
         bool Ensure(IntPtr window, int w, int h)
@@ -81,13 +105,24 @@ namespace MacDock
                 var p = new TargetProps { Type = 2, Format = 87, AlphaMode = 3, DpiX = 96, DpiY = 96 };
                 var hp = new HwndProps { Hwnd = window, Size = want, Present = 2 };
                 int hr = factory.CreateHwndRenderTarget(ref p, ref hp, out target);
-                if (hr < 0 || target == null) { target = null; Fail("render target", hr); return false; }
+                if (hr < 0 || target == null)
+                {
+                    target = null;
+                    if (IsDeviceLost(hr)) Recover("render target", hr);
+                    else Fail("render target", hr);
+                    return false;
+                }
                 hwnd = window; size = want;
             }
             else if (size.W != want.W || size.H != want.H)
             {
                 int hr = target.Resize(ref want);
-                if (hr < 0) { Release(); Fail("resize", hr); return false; }
+                if (hr < 0)
+                {
+                    if (IsDeviceLost(hr)) Recover("resize", hr);
+                    else { Release(); Fail("resize", hr); }
+                    return false;
+                }
                 size = want;
             }
             return true;
@@ -102,7 +137,13 @@ namespace MacDock
             {
                 var p = new BitmapProps { Format = 87, AlphaMode = 3, DpiX = 96, DpiY = 96 };
                 int hr = target.CreateBitmap(new SizeU { W = (uint)src.Width, H = (uint)src.Height }, data.Scan0, (uint)data.Stride, ref p, out t.Ptr);
-                if (hr < 0) { t.Ptr = IntPtr.Zero; Fail("texture " + src.Width + "x" + src.Height, hr); return false; }
+                if (hr < 0)
+                {
+                    t.Ptr = IntPtr.Zero;
+                    if (IsDeviceLost(hr)) Recover("texture " + src.Width + "x" + src.Height, hr);
+                    else Fail("texture " + src.Width + "x" + src.Height, hr);
+                    return false;
+                }
                 t.Source = src;
                 return true;
             }
@@ -120,6 +161,7 @@ namespace MacDock
         public bool Draw(IntPtr window, int w, int h, Color back, Bitmap under, int off, Bitmap over, float alpha, float overX = 0, float overY = 0)
         {
             if (!Usable || w < 1 || h < 1 || under == null) return false;
+            if (retryAfterMs != 0 && clock.ElapsedMilliseconds < retryAfterMs) return false;
             try
             {
                 if (!Ensure(window, w, h) || !Upload(a, under) || (over != null && !Upload(b, over))) return false;
@@ -129,9 +171,19 @@ namespace MacDock
                 DrawAt(a, off, 1);
                 if (over != null) DrawAt(b, 0, Math.Max(0, Math.Min(1, alpha)), overX, overY);
                 int hr = target.EndDraw(IntPtr.Zero, IntPtr.Zero);
-                if (hr == unchecked((int)0x8899000C)) { Release(); return false; } // device lost: new target next frame
-                if (hr < 0) { Release(); Fail("draw", hr); return false; }
+                if (hr < 0)
+                {
+                    if (IsDeviceLost(hr)) Recover("draw", hr);
+                    else { Release(); Fail("draw", hr); }
+                    return false;
+                }
+                lostStreak = 0; retryAfterMs = 0;
                 return true;
+            }
+            catch (COMException ex)
+            {
+                if (IsDeviceLost(ex.ErrorCode)) { Recover("com", ex.ErrorCode); return false; }
+                Program.Log(ex); broken = true; Release(); return false;
             }
             catch (Exception ex) { Program.Log(ex); broken = true; Release(); return false; }
         }

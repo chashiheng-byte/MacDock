@@ -64,6 +64,26 @@ pub struct CompGlass {
     shown: bool,
 }
 
+struct OwnedHwnd(HWND);
+
+impl OwnedHwnd {
+    fn take(mut self) -> HWND {
+        let h = self.0;
+        self.0 = HWND::default();
+        h
+    }
+}
+
+impl Drop for OwnedHwnd {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+}
+
 impl CompGlass {
     /// `tint` is 0xAARRGGBB.
     pub fn new(tint: u32) -> Option<CompGlass> {
@@ -78,7 +98,7 @@ impl CompGlass {
 
     fn build(tint: u32) -> windows::core::Result<CompGlass> {
         let comp = compositor().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-        let hwnd = unsafe {
+        let hwnd_guard = OwnedHwnd(unsafe {
             let hi = GetModuleHandleW(None)?;
             // Click-through (transparent + layered) and never activated: input stays on the dock window above it.
             let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
@@ -88,7 +108,8 @@ impl CompGlass {
             let on: windows::core::BOOL = true.into();
             let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(17), &on as *const _ as *const _, 4);
             h
-        };
+        });
+        let hwnd = hwnd_guard.0;
         let target = unsafe { comp.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)? };
         let root = comp.CreateContainerVisual()?;
         root.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
@@ -116,7 +137,7 @@ impl CompGlass {
             }
         };
         log(&format!("compositor glass ready (GPU blur, no per-frame window moves; GPU icons {})", if icons.is_some() { "on" } else { "off" }));
-        Ok(CompGlass { hwnd, _target: target, comp: comp.clone(), sheen, sheen_key: (0, 0, false, 255), icons, shape, geo, tint: tint_brush, win: (0, 0, 0, 0), pill: (0.0, 0.0, 0.0, 0.0, 0.0), shown: false })
+        Ok(CompGlass { hwnd: hwnd_guard.take(), _target: target, comp: comp.clone(), sheen, sheen_key: (0, 0, false, 255), icons, shape, geo, tint: tint_brush, win: (0, 0, 0, 0), pill: (0.0, 0.0, 0.0, 0.0, 0.0), shown: false })
     }
 
     pub fn set_tint(&mut self, tint: u32) {
@@ -178,6 +199,19 @@ impl CompGlass {
     /// Re-stack below the dock on the next `place` (z-order may have changed).
     pub fn invalidate(&mut self) {
         self.shown = false;
+    }
+}
+
+impl Drop for CompGlass {
+    fn drop(&mut self) {
+        let _ = self._target.SetRoot(None::<&Visual>);
+        let _ = self._target.Close();
+        if !self.hwnd.is_invalid() {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+            self.hwnd = HWND::default();
+        }
     }
 }
 
@@ -253,6 +287,7 @@ impl Gpu {
                 let mode = if sw == dw && sh == dh { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
                 dc.DrawBitmap(&bmp, Some(&D2D_RECT_F { left: x, top: y, right: x + dw as f32, bottom: y + dh as f32 }), 1.0, mode, None, None);
             });
+            drop(dc);
             interop.EndDraw()?;
             drawn?;
         }

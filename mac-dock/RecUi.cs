@@ -322,7 +322,8 @@ namespace MacDock
         IntPtr over;
         Point from;
         bool dragging;
-        long drawn;
+        readonly Stopwatch drawClock = Stopwatch.StartNew();
+        long drawn = -15;
 
         public static bool CloseAll() { if (current == null) return false; current.Close(); return true; }
 
@@ -423,7 +424,8 @@ namespace MacDock
             Rectangle m = MonitorOf(from); // one monitor per recording
             var p = new Point(Math.Max(m.Left, Math.Min(m.Right, e.X)), Math.Max(m.Top, Math.Min(m.Bottom, e.Y)));
             sel = Rectangle.FromLTRB(Math.Min(from.X, p.X), Math.Min(from.Y, p.Y), Math.Max(from.X, p.X), Math.Max(from.Y, p.Y));
-            if (Environment.TickCount - drawn >= 15) { drawn = Environment.TickCount; Render(); }
+            long now = drawClock.ElapsedMilliseconds;
+            if (now - drawn >= 15) { drawn = now; Render(); }
         }
 
         protected override void OnMouseUp(MouseEventArgs e)

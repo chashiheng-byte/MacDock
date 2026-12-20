@@ -312,8 +312,15 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // WM_COPYDATA from `MacDock.exe --send <file>` (Explorer verb)
         let cds = lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT;
         if !cds.is_null() && (*cds).dwData == 1 {
-            let s = std::slice::from_raw_parts((*cds).lpData as *const u16, (*cds).cbData as usize / 2);
-            let p = from_wide(s);
+            let cb = (*cds).cbData as usize;
+            let data = (*cds).lpData as *const u8;
+            let p = if cb >= 2 && !data.is_null() {
+                let bytes = std::slice::from_raw_parts(data, cb);
+                let w16: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_ne_bytes([c[0], c[1]])).collect();
+                from_wide(&w16)
+            } else {
+                String::new()
+            };
             if !p.is_empty() {
                 post_ui(move || localsend::open_picker(vec![p]));
             }
@@ -553,7 +560,13 @@ unsafe fn msg_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             }
             LRESULT(1)
         }
-        WM_ENDSESSION => LRESULT(1),
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                let _ = try_with_app(|a| a.genie.cancel());
+                genie::restore_hidden_window();
+            }
+            LRESULT(1)
+        }
         WM_QUERYENDSESSION => LRESULT(1),
         WM_CLOSE => LRESULT(0), // MacDock never quits because an app closed; only the menu's Quit does
         _ => DefWindowProcW(h, m, wp, lp),
@@ -612,8 +625,10 @@ fn release_reservations() {
 }
 
 fn do_quit() {
-    let a = app();
-    if !a.test {
+    let _ = try_with_app(|a| a.genie.cancel());
+    genie::restore_hidden_window();
+    let test = try_with_app(|a| a.test).unwrap_or(false);
+    if !test {
         release_reservations();
         set_taskbar_visible(true);
         reset_work_area();
@@ -768,6 +783,8 @@ fn main() {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        let _ = try_with_app(|a| a.genie.cancel());
+        genie::restore_hidden_window();
         if !test {
             release_reservations();
             set_taskbar_visible(true);
@@ -814,6 +831,7 @@ fn relaunch() {
     std::thread::spawn(|| { crate::sys::run_guard_task(); }).join().ok();
 }
 unsafe extern "system" fn crash_filter(_p: *const windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
+    genie::restore_hidden_window();
     log("CRASH: unhandled exception, relaunching through MacDockGuard");
     relaunch();
     1 // EXCEPTION_EXECUTE_HANDLER
@@ -832,6 +850,7 @@ fn start_watchdog(test: bool) {
         let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
         let last = BEAT.load(std::sync::atomic::Ordering::Relaxed);
         if now.saturating_sub(last) > 25_000 {
+            genie::restore_hidden_window();
             log("WATCHDOG: UI thread unresponsive for 25 s, restarting");
             relaunch();
             std::process::exit(3);

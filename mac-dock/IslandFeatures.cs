@@ -80,53 +80,55 @@ namespace MacDock
             if (compact == Compact.None) { liveGlyph = null; return false; }
             float h = pill.Height, cy = pill.Top + h / 2f, lead = pill.Left + h / 2f + 2, gs = (h - 8) / 24f;
             var trail = new RectangleF(pill.Left + h + 2, pill.Top, pill.Width - h - 12, h + 1);
-            var fmt = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
-            string glyph = null, text = null;
-            Color c = Color.White;
-            switch (compact)
+            using (var fmt = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
             {
-                case Compact.Record: DrawRecPill(g, pill, alpha); return true;
-                case Compact.Live:
-                    glyph = "target"; c = Color.FromArgb(48, 209, 88);
-                    text = Typography.Safe(LiveActivity.Detail.Length > 0 && LiveActivity.Detail.Length <= 12 ? LiveActivity.Detail : LiveActivity.Percent + "%"); break;
-                case Compact.Time:
-                    fmt.Alignment = StringAlignment.Center;
-                    using (var tb = new SolidBrush(A(Color.White, alpha))) g.DrawStringAA(DateTime.Now.ToString("h:mm"), nameFont, tb, new RectangleF(pill.Left, pill.Top, pill.Width, h + 1), fmt);
-                    return true;
-                case Compact.Media:
-                    DrawArt(g, new RectangleF(pill.Left + 6, pill.Top + 3, h - 6, h - 6), (h - 6) / 4f, alpha);
-                    var bars = new RectangleF(pill.Right - 10 - h * 0.8f, pill.Top + h * 0.22f, h * 0.8f, h * 0.56f);
-                    DrawVisualizer(g, bars, alpha);
-                    if (mode == Mode.Idle && alpha == 255) barsRect = bars;
-                    Lyrics words = PillLyrics;
-                    if (words != null) DrawPillLyric(g, RectangleF.FromLTRB(pill.Left + h + 8, pill.Top, pill.Right - 18 - h * 0.8f, pill.Bottom), words, alpha);
-                    return true;
-                case Compact.Timer:
-                    liveGlyph = null;
-                    TimerArt.Compact(g, pill, Clock(TimerRemain), TimerRemain / Math.Max(1, timerTotal), A(TimerArt.Orange, alpha));
-                    return true;
-                case Compact.Pomo: glyph = pomo == PomoState.Focus ? "target" : "cup"; c = pomo == PomoState.Focus ? Color.FromArgb(255, 105, 97) : Color.FromArgb(48, 209, 88); text = Clock(PomoRemain); break;
-                case Compact.Stopwatch: glyph = "stopwatch"; c = Color.FromArgb(255, 159, 10); text = Elapsed(SwElapsed); break;
-                case Compact.Meeting:
-                    CalEvent ev = CalendarFeed.Next;
-                    if (ev == null) return false;
-                    glyph = "calendar"; c = Color.FromArgb(255, 105, 97); text = ShortCountdown(ev); break;
-                case Compact.Download:
-                    DownloadInfo d = ActivityFeed.Download;
-                    if (d == null) return false;
-                    glyph = "download"; c = Color.FromArgb(10, 132, 255); text = Size(d.Bytes); break;
-                case Compact.Copy: glyph = "copy"; c = Color.FromArgb(10, 132, 255); text = Math.Max(0, ActivityFeed.CopyPercent) + "%"; break;
-                case Compact.Charging: glyph = "bolt"; c = Color.FromArgb(48, 209, 88); text = SystemInfo.BatteryPercent + "%"; break;
-                case Compact.Weather:
-                    Weather w = WeatherFeed.Current;
-                    if (w == null) return false;
-                    DrawWeatherIcon(g, w.Code, w.Day, lead, cy, gs, alpha);
-                    text = w.Temp + "°"; break;
+                string glyph = null, text = null;
+                Color c = Color.White;
+                switch (compact)
+                {
+                    case Compact.Record: DrawRecPill(g, pill, alpha); return true;
+                    case Compact.Live:
+                        glyph = "target"; c = Color.FromArgb(48, 209, 88);
+                        text = Typography.Safe(LiveActivity.Detail.Length > 0 && LiveActivity.Detail.Length <= 12 ? LiveActivity.Detail : LiveActivity.Percent + "%"); break;
+                    case Compact.Time:
+                        fmt.Alignment = StringAlignment.Center;
+                        using (var tb = new SolidBrush(A(Color.White, alpha))) g.DrawStringAA(DateTime.Now.ToString("h:mm"), nameFont, tb, new RectangleF(pill.Left, pill.Top, pill.Width, h + 1), fmt);
+                        return true;
+                    case Compact.Media:
+                        DrawArt(g, new RectangleF(pill.Left + 6, pill.Top + 3, h - 6, h - 6), (h - 6) / 4f, alpha);
+                        var bars = new RectangleF(pill.Right - 10 - h * 0.8f, pill.Top + h * 0.22f, h * 0.8f, h * 0.56f);
+                        DrawVisualizer(g, bars, alpha);
+                        if (mode == Mode.Idle && alpha == 255) barsRect = bars;
+                        Lyrics words = PillLyrics;
+                        if (words != null) DrawPillLyric(g, RectangleF.FromLTRB(pill.Left + h + 8, pill.Top, pill.Right - 18 - h * 0.8f, pill.Bottom), words, alpha);
+                        return true;
+                    case Compact.Timer:
+                        liveGlyph = null;
+                        TimerArt.Compact(g, pill, Clock(TimerRemain), TimerRemain / Math.Max(1, timerTotal), A(TimerArt.Orange, alpha));
+                        return true;
+                    case Compact.Pomo: glyph = pomo == PomoState.Focus ? "target" : "cup"; c = pomo == PomoState.Focus ? Color.FromArgb(255, 105, 97) : Color.FromArgb(48, 209, 88); text = Clock(PomoRemain); break;
+                    case Compact.Stopwatch: glyph = "stopwatch"; c = Color.FromArgb(255, 159, 10); text = Elapsed(SwElapsed); break;
+                    case Compact.Meeting:
+                        CalEvent ev = CalendarFeed.Next;
+                        if (ev == null) return false;
+                        glyph = "calendar"; c = Color.FromArgb(255, 105, 97); text = ShortCountdown(ev); break;
+                    case Compact.Download:
+                        DownloadInfo d = ActivityFeed.Download;
+                        if (d == null) return false;
+                        glyph = "download"; c = Color.FromArgb(10, 132, 255); text = Size(d.Bytes); break;
+                    case Compact.Copy: glyph = "copy"; c = Color.FromArgb(10, 132, 255); text = Math.Max(0, ActivityFeed.CopyPercent) + "%"; break;
+                    case Compact.Charging: glyph = "bolt"; c = Color.FromArgb(48, 209, 88); text = SystemInfo.BatteryPercent + "%"; break;
+                    case Compact.Weather:
+                        Weather w = WeatherFeed.Current;
+                        if (w == null) return false;
+                        DrawWeatherIcon(g, w.Code, w.Day, lead, cy, gs, alpha);
+                        text = w.Temp + "°"; break;
+                }
+                if (compact == Compact.Pomo && RingsOn) Ring(g, new RectangleF(pill.Left + 5, pill.Top + 4, h - 8, h - 8), PomoFraction, pomoPaused ? Color.Gray : c, 2.5f, alpha);
+                else if (glyph != null) DrawLiveGlyph(g, glyph, lead, cy, (h - 5) / 24f, A(c, alpha));
+                using (var b = new SolidBrush(A(c, alpha))) g.DrawStringAA(text ?? "", nameFont, b, trail, fmt);
+                return true;
             }
-            if (compact == Compact.Pomo && RingsOn) Ring(g, new RectangleF(pill.Left + 5, pill.Top + 4, h - 8, h - 8), PomoFraction, pomoPaused ? Color.Gray : c, 2.5f, alpha);
-            else if (glyph != null) DrawLiveGlyph(g, glyph, lead, cy, (h - 5) / 24f, A(c, alpha));
-            using (var b = new SolidBrush(A(c, alpha))) g.DrawStringAA(text ?? "", nameFont, b, trail, fmt);
-            return true;
         }
 
         string liveGlyph;

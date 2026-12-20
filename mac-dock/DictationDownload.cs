@@ -27,7 +27,13 @@ namespace MacDock
         const string EngineUrl = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip";
         const string EngineSha256 = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b";
 
+        static readonly object stateGate = new object();
+        static int generation;
         static volatile bool cancel;
+        static HttpWebRequest activeRequest;
+        static WebResponse activeResponse;
+        static Stream activeStream;
+        static System.Diagnostics.Process activeProcess;
         public static volatile string Busy;  // the model row being downloaded, else null
         public static volatile int Percent;
         public static volatile string Error;
@@ -40,7 +46,72 @@ namespace MacDock
             return null;
         }
 
-        public static void Cancel() { cancel = true; }
+        static bool TryBegin(string key, out int gen)
+        {
+            lock (stateGate)
+            {
+                if (Busy != null) { gen = 0; return false; }
+                gen = ++generation;
+                Busy = key;
+                Percent = 0;
+                Error = null;
+                cancel = false;
+                activeRequest = null;
+                activeResponse = null;
+                activeStream = null;
+                activeProcess = null;
+                return true;
+            }
+        }
+
+        static void Finish(int gen)
+        {
+            lock (stateGate)
+            {
+                if (generation == gen)
+                {
+                    Busy = null;
+                    activeRequest = null;
+                    activeResponse = null;
+                    activeStream = null;
+                    activeProcess = null;
+                }
+            }
+        }
+
+        static bool IsCanceled(int gen)
+        {
+            lock (stateGate) return cancel || gen != generation;
+        }
+
+        static void ThrowIfCanceled(int gen)
+        {
+            if (IsCanceled(gen)) throw new OperationCanceledException();
+        }
+
+        public static void Cancel()
+        {
+            HttpWebRequest req;
+            WebResponse resp;
+            Stream stream;
+            System.Diagnostics.Process proc;
+            lock (stateGate)
+            {
+                cancel = true;
+                req = activeRequest;
+                resp = activeResponse;
+                stream = activeStream;
+                proc = activeProcess;
+                activeRequest = null;
+                activeResponse = null;
+                activeStream = null;
+                activeProcess = null;
+            }
+            if (req != null) { try { req.Abort(); } catch { } }
+            if (stream != null) { try { stream.Dispose(); } catch { } }
+            if (resp != null) { try { resp.Close(); } catch { } }
+            if (proc != null) { try { if (!proc.HasExited) proc.Kill(); } catch { } }
+        }
 
         // The streaming engine: sherpa-onnx 2.0.3 (k2-fsa on GitHub, Apache-2.0) and an Indian-English streaming Zipformer
         // (Hugging Face, Apache-2.0), both at pinned versions and SHA-256.
@@ -58,55 +129,84 @@ namespace MacDock
 
         public static void StartStreaming()
         {
-            if (Busy != null) return;
-            Busy = Streaming; Percent = 0; Error = null; cancel = false;
-            new System.Threading.Thread(() =>
+            int gen;
+            if (!TryBegin(Streaming, out gen)) return;
+            try
             {
-                try
+                new System.Threading.Thread(() =>
                 {
-                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                    string runtime = SherpaDictation.RuntimeDir, models = SherpaDictation.ModelDir;
-                    Directory.CreateDirectory(runtime);
-                    Directory.CreateDirectory(models);
-                    if (!File.Exists(Path.Combine(runtime, "sherpa-onnx-c-api.dll"))) FetchRuntime(runtime);
-                    foreach (string[] file in ModelFiles)
+                    try
                     {
-                        string target = Path.Combine(models, file[0]);
-                        if (!File.Exists(target)) using (var sha = SHA256.Create()) Fetch(ModelUrl + file[0], target, sha, file[1]);
+                        ThrowIfCanceled(gen);
+                        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                        string runtime = SherpaDictation.RuntimeDir, models = SherpaDictation.ModelDir;
+                        Directory.CreateDirectory(runtime);
+                        Directory.CreateDirectory(models);
+                        if (!File.Exists(Path.Combine(runtime, "sherpa-onnx-c-api.dll"))) FetchRuntime(runtime, gen);
+                        foreach (string[] file in ModelFiles)
+                        {
+                            ThrowIfCanceled(gen);
+                            string target = Path.Combine(models, file[0]);
+                            if (!File.Exists(target)) using (var sha = SHA256.Create()) Fetch(ModelUrl + file[0], target, sha, file[1], gen);
+                        }
+                        ThrowIfCanceled(gen);
+                        SetCfg.Set("dictation-live", "stream", true);
+                        SetCfg.Set("dictation-engine", "whisper", true); // "whisper": MacDock's own engines, not Windows'
                     }
-                    SetCfg.Set("dictation-live", "stream", true);
-                    SetCfg.Set("dictation-engine", "whisper", true); // "whisper": MacDock's own engines, not Windows'
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception e) { Error = e.Message; Program.Log("Speech engine download: " + e.Message); }
-                finally { Busy = null; }
-            }) { IsBackground = true, Name = "speech-download" }.Start();
+                    catch (OperationCanceledException) { }
+                    catch (Exception e) { if (!IsCanceled(gen)) { Error = e.Message; Program.Log("Speech engine download: " + e.Message); } }
+                    finally { Finish(gen); }
+                }) { IsBackground = true, Name = "speech-download" }.Start();
+            }
+            catch (Exception e) { Error = e.Message; Finish(gen); }
         }
 
         // Unpacked by Windows' own tar into a new empty folder; only the libraries are kept, by file name.
-        static void FetchRuntime(string runtime)
+        static void FetchRuntime(string runtime, int gen)
         {
-            string archive = Path.Combine(SherpaDictation.Root, "runtime.tar.bz2");
+            string archive = Path.Combine(SherpaDictation.Root, "runtime-" + Guid.NewGuid().ToString("N") + ".tar.bz2");
             string temp = Path.Combine(SherpaDictation.Root, "unpack-" + Guid.NewGuid().ToString("N"));
             try
             {
-                using (var sha = SHA256.Create()) Fetch(RuntimeUrl, archive, sha, RuntimeSha256);
+                using (var sha = SHA256.Create()) Fetch(RuntimeUrl, archive, sha, RuntimeSha256, gen);
+                ThrowIfCanceled(gen);
                 Directory.CreateDirectory(temp);
                 var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "tar.exe"), "-xf \"" + archive + "\" -C \"" + temp + "\"") { UseShellExecute = false, CreateNoWindow = true };
                 using (var tar = System.Diagnostics.Process.Start(start))
                 {
-                    if (!tar.WaitForExit(180000)) { tar.Kill(); throw new InvalidDataException("Unpacking took too long"); }
-                    if (tar.ExitCode != 0) throw new InvalidDataException("The runtime could not be unpacked");
+                    lock (stateGate)
+                    {
+                        if (cancel || gen != generation)
+                        {
+                            try { if (!tar.HasExited) tar.Kill(); } catch { }
+                            throw new OperationCanceledException();
+                        }
+                        activeProcess = tar;
+                    }
+                    try
+                    {
+                        if (!tar.WaitForExit(180000)) { try { tar.Kill(); } catch { } throw new InvalidDataException("Unpacking took too long"); }
+                        ThrowIfCanceled(gen);
+                        if (tar.ExitCode != 0) throw new InvalidDataException("The runtime could not be unpacked");
+                    }
+                    finally
+                    {
+                        lock (stateGate) { if (ReferenceEquals(activeProcess, tar)) activeProcess = null; }
+                    }
                 }
                 // the C library last: its presence means the folder is complete
                 string[] dlls = Directory.GetFiles(temp, "*.dll", SearchOption.AllDirectories);
                 Array.Sort(dlls, (a, b) => (Path.GetFileName(a) == "sherpa-onnx-c-api.dll").CompareTo(Path.GetFileName(b) == "sherpa-onnx-c-api.dll"));
                 foreach (string dll in dlls)
+                {
+                    ThrowIfCanceled(gen);
                     if (Path.GetFileName(Path.GetDirectoryName(dll)) == "lib") File.Copy(dll, Path.Combine(runtime, Path.GetFileName(dll)), true);
+                }
             }
             finally
             {
-                try { File.Delete(archive); if (Directory.Exists(temp)) Directory.Delete(temp, true); }
+                TryDelete(archive);
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
                 catch (Exception e) { Program.Log("Speech engine download: " + e.Message); }
             }
         }
@@ -115,28 +215,49 @@ namespace MacDock
         // MacDock's folder once each matches its published SHA-256 (the runtime still comes from the Download button).
         public static void Import(string path)
         {
-            if (Busy != null) return;
-            Error = null;
-            if (path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) { SetCfg.Set("dictation-whisper", path, true); return; }
-            Busy = Streaming; Percent = 0;
-            new System.Threading.Thread(() =>
+            if (path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
             {
-                try
+                lock (stateGate) { if (Busy != null) return; Error = null; }
+                SetCfg.Set("dictation-whisper", path, true);
+                return;
+            }
+            int gen;
+            if (!TryBegin(Streaming, out gen)) return;
+            try
+            {
+                new System.Threading.Thread(() =>
                 {
-                    string from = Path.GetDirectoryName(path);
-                    foreach (string[] file in ModelFiles)
+                    try
                     {
-                        string source = Path.Combine(from, file[0]), got;
-                        if (!File.Exists(source)) throw new InvalidDataException(file[0] + " is not in that folder");
-                        using (var sha = SHA256.Create()) using (var s = File.OpenRead(source)) got = BitConverter.ToString(sha.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
-                        if (got != file[1]) throw new InvalidDataException(file[0] + " is not the published file");
+                        string from = Path.GetDirectoryName(path);
+                        foreach (string[] file in ModelFiles)
+                        {
+                            ThrowIfCanceled(gen);
+                            string source = Path.Combine(from, file[0]), got;
+                            if (!File.Exists(source)) throw new InvalidDataException(file[0] + " is not in that folder");
+                            using (var sha = SHA256.Create()) using (var s = File.OpenRead(source)) got = BitConverter.ToString(sha.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+                            if (got != file[1]) throw new InvalidDataException(file[0] + " is not the published file");
+                        }
+                        Directory.CreateDirectory(SherpaDictation.ModelDir);
+                        foreach (string[] file in ModelFiles)
+                        {
+                            ThrowIfCanceled(gen);
+                            string target = Path.Combine(SherpaDictation.ModelDir, file[0]);
+                            string staged = target + "." + Guid.NewGuid().ToString("N") + ".part";
+                            try
+                            {
+                                File.Copy(Path.Combine(from, file[0]), staged, true);
+                                ReplaceFileAtomically(staged, target);
+                            }
+                            finally { TryDelete(staged); }
+                        }
                     }
-                    Directory.CreateDirectory(SherpaDictation.ModelDir);
-                    foreach (string[] file in ModelFiles) File.Copy(Path.Combine(from, file[0]), Path.Combine(SherpaDictation.ModelDir, file[0]), true);
-                }
-                catch (Exception e) { Error = e.Message; Program.Log("Speech model import: " + e.Message); }
-                finally { Busy = null; }
-            }) { IsBackground = true, Name = "speech-import" }.Start();
+                    catch (OperationCanceledException) { }
+                    catch (Exception e) { if (!IsCanceled(gen)) { Error = e.Message; Program.Log("Speech model import: " + e.Message); } }
+                    finally { Finish(gen); }
+                }) { IsBackground = true, Name = "speech-import" }.Start();
+            }
+            catch (Exception e) { Error = e.Message; Finish(gen); }
         }
 
         public static void Open(string target)
@@ -163,65 +284,185 @@ namespace MacDock
         // Fetches whatever is missing: the program, then the chosen model.
         public static void Start(string[] model)
         {
-            if (Busy != null) return;
-            Busy = model[0]; Percent = 0; Error = null; cancel = false;
-            new System.Threading.Thread(() =>
+            int gen;
+            if (!TryBegin(model[0], out gen)) return;
+            try
+            {
+                new System.Threading.Thread(() =>
+                {
+                    try
+                    {
+                        ThrowIfCanceled(gen);
+                        Directory.CreateDirectory(Folder);
+                        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                        if (!WhisperDictation.EngineFound)
+                        {
+                            string zip = Path.Combine(Folder, "whisper-bin-x64-" + Guid.NewGuid().ToString("N") + ".zip");
+                            try
+                            {
+                                using (var sha = SHA256.Create()) Fetch(EngineUrl, zip, sha, EngineSha256, gen);
+                                ThrowIfCanceled(gen);
+                                Unpack(zip);
+                            }
+                            finally { TryDelete(zip); }
+                        }
+                        ThrowIfCanceled(gen);
+                        string have = Existing(model[0]);
+                        if (have == null)
+                        {
+                            have = Path.Combine(Folder, model[0]);
+                            using (var sha = SHA1.Create()) Fetch("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + model[0], have, sha, model[3], gen);
+                        }
+                        ThrowIfCanceled(gen);
+                        SetCfg.Set("dictation-whisper", have, true);
+                    }
+                    catch (OperationCanceledException) { }
+                    catch (Exception e) { if (!IsCanceled(gen)) { Error = e.Message; Program.Log("Whisper download: " + e.Message); } }
+                    finally { Finish(gen); }
+                }) { IsBackground = true, Name = "whisper-download" }.Start();
+            }
+            catch (Exception e) { Error = e.Message; Finish(gen); }
+        }
+
+        static void TryDelete(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (Exception e) { Program.Log("Temp file cleanup: " + e.Message); }
+        }
+
+        // Atomically replaces an existing target without destroying it on failure (e.g. AV lock or move error).
+        static void ReplaceFileAtomically(string tempFile, string target)
+        {
+            if (!File.Exists(target))
             {
                 try
                 {
-                    Directory.CreateDirectory(Folder);
-                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                    if (!WhisperDictation.EngineFound)
-                    {
-                        string zip = Path.Combine(Folder, "whisper-bin-x64.zip");
-                        using (var sha = SHA256.Create()) Fetch(EngineUrl, zip, sha, EngineSha256);
-                        Unpack(zip);
-                        File.Delete(zip);
-                    }
-                    string have = Existing(model[0]);
-                    if (have == null)
-                    {
-                        have = Path.Combine(Folder, model[0]);
-                        using (var sha = SHA1.Create()) Fetch("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/" + model[0], have, sha, model[3]);
-                    }
-                    SetCfg.Set("dictation-whisper", have, true);
+                    File.Move(tempFile, target);
+                    return;
                 }
-                catch (OperationCanceledException) { }
-                catch (Exception e) { Error = e.Message; Program.Log("Whisper download: " + e.Message); }
-                finally { Busy = null; }
-            }) { IsBackground = true, Name = "whisper-download" }.Start();
-        }
+                catch (IOException)
+                {
+                    if (!File.Exists(target)) throw;
+                }
+            }
 
-        // Written to a .part file and only given its real name once the hash matches.
-        static void Fetch(string url, string target, HashAlgorithm sha, string expected)
-        {
-            string part = target + ".part";
-            Percent = 0;
+            string backup = target + "." + Guid.NewGuid().ToString("N") + ".bak";
+            bool movedOldToBackup = false;
             try
             {
-                var request = (HttpWebRequest)WebRequest.Create(url);
-                request.UserAgent = "MacDock";
-                using (var response = request.GetResponse())
-                using (var from = response.GetResponseStream())
-                using (var to = File.Create(part))
+                try
                 {
-                    var buffer = new byte[1 << 17];
-                    long done = 0, total = response.ContentLength;
-                    for (int n; (n = from.Read(buffer, 0, buffer.Length)) > 0; )
+                    File.Replace(tempFile, target, backup, true);
+                    TryDelete(backup);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (!File.Exists(target) && File.Exists(backup))
                     {
-                        if (cancel) throw new OperationCanceledException();
-                        to.Write(buffer, 0, n);
-                        done += n;
-                        if (total > 0) Percent = (int)(done * 100 / total);
+                        try { File.Move(backup, target); }
+                        catch (Exception ex) { Program.Log("Model rollback failed: " + ex.Message); }
+                    }
+                    if (!File.Exists(target) || !File.Exists(tempFile)) throw;
+                }
+
+                File.Move(target, backup);
+                movedOldToBackup = true;
+                File.Move(tempFile, target);
+                movedOldToBackup = false;
+                TryDelete(backup);
+            }
+            catch
+            {
+                if (movedOldToBackup && !File.Exists(target) && File.Exists(backup))
+                {
+                    try { File.Move(backup, target); }
+                    catch (Exception ex) { Program.Log("Model rollback failed: " + ex.Message); }
+                }
+                throw;
+            }
+            finally
+            {
+                if (File.Exists(target) && File.Exists(backup)) TryDelete(backup);
+            }
+        }
+
+        // Written to a unique temp file in the same folder and atomically swapped in only once the hash matches.
+        static void Fetch(string url, string target, HashAlgorithm sha, string expected, int gen)
+        {
+            string part = target + "." + Guid.NewGuid().ToString("N") + ".part";
+            Percent = 0;
+            HttpWebRequest request = null;
+            try
+            {
+                ThrowIfCanceled(gen);
+                request = (HttpWebRequest)WebRequest.Create(url);
+                request.UserAgent = "MacDock";
+                lock (stateGate)
+                {
+                    if (cancel || gen != generation) throw new OperationCanceledException();
+                    activeRequest = request;
+                }
+                using (var response = request.GetResponse())
+                {
+                    lock (stateGate)
+                    {
+                        if (cancel || gen != generation) throw new OperationCanceledException();
+                        activeResponse = response;
+                    }
+                    using (var from = response.GetResponseStream())
+                    {
+                        if (from == null) throw new IOException("Empty response stream");
+                        lock (stateGate)
+                        {
+                            if (cancel || gen != generation) throw new OperationCanceledException();
+                            activeStream = from;
+                        }
+                        using (var to = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            var buffer = new byte[1 << 17];
+                            long done = 0, total = response.ContentLength;
+                            while (true)
+                            {
+                                ThrowIfCanceled(gen);
+                                int n = from.Read(buffer, 0, buffer.Length);
+                                if (n <= 0) break;
+                                ThrowIfCanceled(gen);
+                                to.Write(buffer, 0, n);
+                                done += n;
+                                if (total > 0) Percent = (int)(done * 100 / total);
+                            }
+                            to.Flush(true);
+                        }
                     }
                 }
+                ThrowIfCanceled(gen);
                 string got;
                 using (var f = File.OpenRead(part)) got = BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
+                ThrowIfCanceled(gen);
                 if (got != expected) throw new InvalidDataException("The downloaded file did not match the published one");
-                if (File.Exists(target)) File.Delete(target);
-                File.Move(part, target);
+                ReplaceFileAtomically(part, target);
             }
-            finally { if (File.Exists(part)) File.Delete(part); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                if (IsCanceled(gen)) throw new OperationCanceledException();
+                throw;
+            }
+            finally
+            {
+                lock (stateGate)
+                {
+                    if (ReferenceEquals(activeRequest, request))
+                    {
+                        activeRequest = null;
+                        activeResponse = null;
+                        activeStream = null;
+                    }
+                }
+                TryDelete(part);
+            }
         }
 
         // Only whisper-cli and its libraries, flat (file names only, so nothing can land outside the folder).

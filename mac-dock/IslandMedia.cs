@@ -209,7 +209,7 @@ namespace MacDock
                 else
                 {
                     using (var fb = new SolidBrush(A(Color.FromArgb(46, 255, 255, 255), alpha))) g.FillPath(fb, path);
-                    var cen = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    using (var cen = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                     using (var wb = new SolidBrush(A(Color.White, alpha))) g.DrawStringAA("♫", bodyFont, wb, new RectangleF(r.X, r.Y, r.Width, r.Height + 1), cen);
                 }
             }
@@ -240,10 +240,12 @@ namespace MacDock
             {
                 float lab = Math.Max(42 * Ds, (float)Math.Ceiling(g.MeasureString("-" + Elapsed(t.Duration), nameFont).Width) + 2), lh = 18 * Ds, bx = card.Left + 10 + lab, bw = card.Width - 20 - 2 * lab, mid = cy + lh / 2f;
                 double pos = scrubbing ? scrubAt * t.Duration : t.Now, frac = Math.Max(0, Math.Min(1, pos / t.Duration));
-                var fmtL = new StringFormat(left);
-                var fmtR = new StringFormat(left) { Alignment = StringAlignment.Far };
-                g.DrawStringAA(Elapsed(pos), nameFont, gray, new RectangleF(card.Left + 10, cy, lab, lh), fmtL);
-                g.DrawStringAA("-" + Elapsed(t.Duration - pos), nameFont, gray, new RectangleF(card.Right - 10 - lab, cy, lab, lh), fmtR);
+                using (var fmtL = new StringFormat(left))
+                using (var fmtR = new StringFormat(left) { Alignment = StringAlignment.Far })
+                {
+                    g.DrawStringAA(Elapsed(pos), nameFont, gray, new RectangleF(card.Left + 10, cy, lab, lh), fmtL);
+                    g.DrawStringAA("-" + Elapsed(t.Duration - pos), nameFont, gray, new RectangleF(card.Right - 10 - lab, cy, lab, lh), fmtR);
+                }
                 float th = (scrubbing ? 9 : 5) * Ds;
                 var track = new RectangleF(bx, mid - th / 2f, bw, th);
                 using (var path = Layered.RoundedRect(track, th / 2f))

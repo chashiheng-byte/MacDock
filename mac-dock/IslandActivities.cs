@@ -275,15 +275,16 @@ namespace MacDock
             DrawCard(g, card, alpha);
             float cy = card.Top + card.Height / 2f;
             IslandGlyphs.DrawSharp(g, glyph, card.Left + 20, cy, 0.8f * Ds, A(color, alpha), GlyphPose(glyph));
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             float tx = card.Left + 38, valueRight = card.Right - 70 * Ds;
             // The value takes only the width it needs (never under 56 units, so the line below keeps still); the title gets the rest.
             float vx = valueRight - Math.Max(56 * Ds, g.MeasureString(value, boldFont).Width + 8);
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var fmtFar = new StringFormat(fmt) { Alignment = StringAlignment.Far })
             using (var wb = new SolidBrush(A(Color.White, alpha)))
             using (var cb = new SolidBrush(A(color, alpha)))
             {
                 g.DrawStringAA(title, Typography.FontFor(bodyFont, title), wb, new RectangleF(tx, card.Top, vx - tx, card.Height - (progress >= 0 ? 4 : 0)), fmt);
-                g.DrawStringAA(value, boldFont, cb, new RectangleF(vx, card.Top, valueRight - vx, card.Height), new StringFormat(fmt) { Alignment = StringAlignment.Far });
+                g.DrawStringAA(value, boldFont, cb, new RectangleF(vx, card.Top, valueRight - vx, card.Height), fmtFar);
             }
             if (progress >= 0)
             {

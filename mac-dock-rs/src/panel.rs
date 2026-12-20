@@ -49,7 +49,7 @@ pub struct Panel {
     slider: Option<(f32, f32, f32)>,           // track x, y, w
     drag_vol: bool,
     pending: Pending,
-    closed_at: std::time::Instant,
+    closed_at: Option<std::time::Instant>,
     anchor_x: i32,
     volume: f32,
 }
@@ -58,7 +58,7 @@ const W: f32 = 330.0;
 
 impl Panel {
     pub fn new() -> Panel {
-        Panel { hwnd: HWND::default(), gfx: None, kind: String::new(), rows: vec![], pos: (0, 0), size: (0, 0), visible: false, open: Spring::new(0.0), timer: false, last: std::time::Instant::now(), hits: vec![], slider: None, drag_vol: false, pending: Arc::new(Mutex::new(None)), closed_at: std::time::Instant::now() - std::time::Duration::from_secs(5), anchor_x: 0, volume: 0.5 }
+        Panel { hwnd: HWND::default(), gfx: None, kind: String::new(), rows: vec![], pos: (0, 0), size: (0, 0), visible: false, open: Spring::new(0.0), timer: false, last: std::time::Instant::now(), hits: vec![], slider: None, drag_vol: false, pending: Arc::new(Mutex::new(None)), closed_at: None, anchor_x: 0, volume: 0.5 }
     }
     fn kick(&mut self) {
         if !self.timer && !self.hwnd.is_invalid() {
@@ -72,7 +72,7 @@ impl Panel {
             self.close();
             return;
         }
-        if self.closed_at.elapsed().as_millis() < 300 && self.kind == kind {
+        if self.closed_at.map(|t| t.elapsed().as_millis() < 300).unwrap_or(false) && self.kind == kind {
             return;
         }
         self.show(kind, anchor_x);
@@ -103,7 +103,7 @@ impl Panel {
     pub fn close(&mut self) {
         if self.visible {
             self.visible = false;
-            self.closed_at = std::time::Instant::now();
+            self.closed_at = Some(std::time::Instant::now());
             self.open.goal = 0.0;
             self.kick();
         }

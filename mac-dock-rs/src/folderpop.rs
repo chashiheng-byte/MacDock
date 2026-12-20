@@ -130,7 +130,9 @@ impl FolderPop {
             self.size = (ww, hh);
         }
         let scr = screen_rect();
-        let x = ((cx - ww as f32 / 2.0) as i32).clamp(scr.left, scr.right - ww);
+        let min_x = scr.left;
+        let max_x = (scr.right - ww).max(min_x);
+        let x = ((cx - ww as f32 / 2.0) as i32).clamp(min_x, max_x);
         self.anchor_x = cx - x as f32;
         self.pos = (x, (top - hh as f32 + m - 4.0 * s) as i32);
         if self.hwnd.is_invalid() {

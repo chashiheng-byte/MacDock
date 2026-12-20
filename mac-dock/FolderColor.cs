@@ -48,7 +48,13 @@ namespace MacDock
         {
             var d = Load();
             if (name == null) d.Remove(path); else d[path] = name;
-            try { File.WriteAllLines(FilePath, d.Select(kv => kv.Key + "=" + kv.Value).ToArray()); } catch { }
+            try
+            {
+                string dir = Path.GetDirectoryName(FilePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                SettingsStore.WriteLines(FilePath, d.Select(kv => kv.Key + "=" + kv.Value));
+            }
+            catch (Exception ex) { Program.Log("FolderColor save: " + ex.Message); }
         }
 
         // Returns a tinted copy (disposing the source) keeping the icon's shading.
@@ -113,7 +119,7 @@ namespace MacDock
             {
                 foreach (string l in File.ReadAllLines(FilePath))
                 {
-                    int i = l.IndexOf('=');
+                    int i = l.LastIndexOf('=');
                     if (i > 0) d[l.Substring(0, i)] = l.Substring(i + 1);
                 }
             }
@@ -132,7 +138,13 @@ namespace MacDock
         {
             var d = Load();
             if (string.IsNullOrWhiteSpace(name)) d.Remove(target); else d[target] = name.Trim();
-            try { File.WriteAllLines(FilePath, d.Select(kv => kv.Key + "=" + kv.Value).ToArray()); } catch { }
+            try
+            {
+                string dir = Path.GetDirectoryName(FilePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                SettingsStore.WriteLines(FilePath, d.Select(kv => kv.Key + "=" + kv.Value));
+            }
+            catch (Exception ex) { Program.Log("ItemNames save: " + ex.Message); }
         }
     }
 }

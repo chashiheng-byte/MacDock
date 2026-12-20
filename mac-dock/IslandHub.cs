@@ -118,10 +118,12 @@ namespace MacDock
 
         float DrawHubHome(Graphics g, RectangleF pill, float y, Brush white, Brush gray, int alpha)
         {
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            if (HubMeetingShown) { DrawMeeting(g, pill, y, white, gray, alpha, fmt); y += HubRowH + 6; }
-            DownloadItem[] items = DownloadWatch.Items;
-            for (int i = 0, n = HubDownloadRows(); i < n && i < items.Length; i++) { DrawDownload(g, pill, y, items[i], white, gray, alpha, fmt); y += HubRowH; }
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                if (HubMeetingShown) { DrawMeeting(g, pill, y, white, gray, alpha, fmt); y += HubRowH + 6; }
+                DownloadItem[] items = DownloadWatch.Items;
+                for (int i = 0, n = HubDownloadRows(); i < n && i < items.Length; i++) { DrawDownload(g, pill, y, items[i], white, gray, alpha, fmt); y += HubRowH; }
+            }
             return y;
         }
 

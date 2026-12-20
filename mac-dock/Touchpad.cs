@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace MacDock
 {
-    sealed class TouchpadReader : NativeWindow
+    sealed class TouchpadReader : NativeWindow, IDisposable
     {
         const int WM_INPUT = 0xFF;
         const uint RID_INPUT = 0x10000003, RIDI_PREPARSEDDATA = 0x20000005, RIDI_DEVICEINFO = 0x2000000b;
@@ -91,6 +91,7 @@ namespace MacDock
         readonly ThreeFingerDrag drag;
         readonly Action configure;
         System.Threading.Timer failsafe;
+        bool disposed;
 
         // Starts the reader on its own thread. The recogniser's events arrive on that thread.
         public static void Start(GestureRecognizer recognizer, ThreeFingerDrag drag, Action configure)
@@ -99,19 +100,38 @@ namespace MacDock
             {
                 try
                 {
-                    var reader = new TouchpadReader(recognizer, drag, configure);
-                    // On the thread pool, so a stuck touchpad thread cannot keep the mouse button down.
-                    reader.failsafe = new System.Threading.Timer(_ => { try { drag.Check(reader.watch.Elapsed.TotalSeconds); } catch (Exception ex) { Program.Log(ex); } }, null, 200, 200);
-                    var idle = new Timer { Interval = 100 };
-                    idle.Tick += (s, e) => { try { recognizer.Tick(reader.watch.Elapsed.TotalSeconds); } catch (Exception ex) { Program.Log(ex); } };
-                    idle.Start();
-                    Application.Run();
+                    using (var reader = new TouchpadReader(recognizer, drag, configure))
+                    using (var idle = new Timer { Interval = 100 })
+                    {
+                        // On the thread pool, so a stuck touchpad thread cannot keep the mouse button down.
+                        reader.failsafe = new System.Threading.Timer(_ => { try { drag.Check(reader.watch.Elapsed.TotalSeconds); } catch (Exception ex) { Program.Log(ex); } }, null, 200, 200);
+                        idle.Tick += (s, e) => { try { recognizer.Tick(reader.watch.Elapsed.TotalSeconds); } catch (Exception ex) { Program.Log(ex); } };
+                        idle.Start();
+                        Application.Run();
+                    }
                 }
                 catch (Exception ex) { Program.Log(ex); }
             }) { IsBackground = true, Name = "Touchpad gestures" };
             thread.Priority = System.Threading.ThreadPriority.AboveNormal;
             thread.SetApartmentState(System.Threading.ApartmentState.STA);
             thread.Start();
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (failsafe != null) { failsafe.Dispose(); failsafe = null; }
+            foreach (Pad p in pads.Values)
+            {
+                if (p.Preparsed != IntPtr.Zero)
+                {
+                    Marshal.FreeHGlobal(p.Preparsed);
+                    p.Preparsed = IntPtr.Zero;
+                }
+            }
+            pads.Clear();
+            if (Handle != IntPtr.Zero) DestroyHandle();
         }
 
         TouchpadReader(GestureRecognizer r, ThreeFingerDrag d, Action c)
@@ -168,22 +188,27 @@ namespace MacDock
         {
             uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
             uint size = 0;
-            GetRawInputData(rawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize);
-            if (size == 0) return;
+            if (GetRawInputData(rawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize) == uint.MaxValue) return;
+            if (size < headerSize + 8 || size > int.MaxValue) return;
 
-            IntPtr buffer = Marshal.AllocHGlobal((int)size);
+            uint allocated = size;
+            IntPtr buffer = Marshal.AllocHGlobal((int)allocated);
             try
             {
-                if (GetRawInputData(rawInput, RID_INPUT, buffer, ref size, headerSize) == uint.MaxValue) return;
+                uint written = GetRawInputData(rawInput, RID_INPUT, buffer, ref size, headerSize);
+                if (written == uint.MaxValue || written < headerSize + 8 || written > allocated) return;
                 var header = (RAWINPUTHEADER)Marshal.PtrToStructure(buffer, typeof(RAWINPUTHEADER));
                 if (header.Type != RIM_TYPEHID) return;
 
                 int sizeHid = Marshal.ReadInt32(buffer, (int)headerSize);
                 int count = Marshal.ReadInt32(buffer, (int)headerSize + 4);
+                if (sizeHid <= 0 || count <= 0) return;
+                if ((long)headerSize + 8L + (long)count * (long)sizeHid > written) return;
+
                 IntPtr data = IntPtr.Add(buffer, (int)headerSize + 8);
 
                 Pad pad = GetPad(header.Device);
-                if (pad == null || !pad.IsTouchpad || sizeHid <= 0) return;
+                if (pad == null || !pad.IsTouchpad || pad.Preparsed == IntPtr.Zero) return;
 
                 for (int i = 0; i < count; i++)
                 {
@@ -204,44 +229,55 @@ namespace MacDock
             pads[device] = pad;
 
             uint size = 0;
-            GetRawInputDeviceInfo(device, RIDI_PREPARSEDDATA, IntPtr.Zero, ref size);
-            if (size == 0) return pad;
+            if (GetRawInputDeviceInfo(device, RIDI_PREPARSEDDATA, IntPtr.Zero, ref size) == uint.MaxValue) return pad;
+            if (size == 0 || size > int.MaxValue) return pad;
 
-            pad.Preparsed = Marshal.AllocHGlobal((int)size);
-            if (GetRawInputDeviceInfo(device, RIDI_PREPARSEDDATA, pad.Preparsed, ref size) == uint.MaxValue) return pad;
-
-            HIDP_CAPS caps;
-            if (HidP_GetCaps(pad.Preparsed, out caps) != (int)HIDP_STATUS_SUCCESS) return pad;
-            if (caps.UsagePage != PageDigitizer || caps.Usage != UsageTouchPad) return pad;
-
-            // Each finger slot is its own link collection holding X, Y, contact id and tip switch.
-            ushort count = caps.NumberInputValueCaps;
-            var valueCaps = new HIDP_VALUE_CAPS[count];
-            if (HidP_GetValueCaps(0, valueCaps, ref count, pad.Preparsed) != (int)HIDP_STATUS_SUCCESS) return pad;
-
-            double physW = 0, physH = 0;
-            foreach (HIDP_VALUE_CAPS v in valueCaps.Take(count))
+            IntPtr preparsed = Marshal.AllocHGlobal((int)size);
+            try
             {
-                if (v.UsagePage != PageDesktop || v.IsRange != 0) continue;
-                if (v.UsageMin == UsageX)
-                {
-                    if (!pad.Fingers.Contains(v.LinkCollection)) pad.Fingers.Add(v.LinkCollection);
-                    pad.XMin = v.LogicalMin; pad.XMax = Math.Max(v.LogicalMax, v.LogicalMin + 1);
-                    if (v.PhysicalMax > v.PhysicalMin) physW = v.PhysicalMax - v.PhysicalMin;
-                }
-                else if (v.UsageMin == UsageY)
-                {
-                    pad.YMin = v.LogicalMin; pad.YMax = Math.Max(v.LogicalMax, v.LogicalMin + 1);
-                    if (v.PhysicalMax > v.PhysicalMin) physH = v.PhysicalMax - v.PhysicalMin;
-                }
-            }
-            double aspect = physW > 0 && physH > 0 ? physW / physH : (pad.XMax - pad.XMin) / (double)(pad.YMax - pad.YMin);
-            if (aspect > 0.8 && aspect < 3) pad.Aspect = aspect;
+                if (GetRawInputDeviceInfo(device, RIDI_PREPARSEDDATA, preparsed, ref size) == uint.MaxValue) return pad;
 
-            pad.IsTouchpad = pad.Fingers.Count > 0;
-            if (pad.IsTouchpad)
-                Program.Log("Touchpad found: " + pad.Fingers.Count + " finger slots per report, aspect " + pad.Aspect.ToString("0.00"));
-            return pad;
+                HIDP_CAPS caps;
+                if (HidP_GetCaps(preparsed, out caps) != (int)HIDP_STATUS_SUCCESS) return pad;
+                if (caps.UsagePage != PageDigitizer || caps.Usage != UsageTouchPad) return pad;
+
+                // Each finger slot is its own link collection holding X, Y, contact id and tip switch.
+                ushort count = caps.NumberInputValueCaps;
+                var valueCaps = new HIDP_VALUE_CAPS[count];
+                if (HidP_GetValueCaps(0, valueCaps, ref count, preparsed) != (int)HIDP_STATUS_SUCCESS) return pad;
+
+                double physW = 0, physH = 0;
+                foreach (HIDP_VALUE_CAPS v in valueCaps.Take(count))
+                {
+                    if (v.UsagePage != PageDesktop || v.IsRange != 0) continue;
+                    if (v.UsageMin == UsageX)
+                    {
+                        if (!pad.Fingers.Contains(v.LinkCollection)) pad.Fingers.Add(v.LinkCollection);
+                        pad.XMin = v.LogicalMin; pad.XMax = Math.Max(v.LogicalMax, v.LogicalMin + 1);
+                        if (v.PhysicalMax > v.PhysicalMin) physW = v.PhysicalMax - v.PhysicalMin;
+                    }
+                    else if (v.UsageMin == UsageY)
+                    {
+                        pad.YMin = v.LogicalMin; pad.YMax = Math.Max(v.LogicalMax, v.LogicalMin + 1);
+                        if (v.PhysicalMax > v.PhysicalMin) physH = v.PhysicalMax - v.PhysicalMin;
+                    }
+                }
+                double aspect = physW > 0 && physH > 0 ? physW / physH : (pad.XMax - pad.XMin) / (double)(pad.YMax - pad.YMin);
+                if (aspect > 0.8 && aspect < 3) pad.Aspect = aspect;
+
+                pad.IsTouchpad = pad.Fingers.Count > 0;
+                if (pad.IsTouchpad)
+                {
+                    pad.Preparsed = preparsed;
+                    preparsed = IntPtr.Zero;
+                    Program.Log("Touchpad found: " + pad.Fingers.Count + " finger slots per report, aspect " + pad.Aspect.ToString("0.00"));
+                }
+                return pad;
+            }
+            finally
+            {
+                if (preparsed != IntPtr.Zero) Marshal.FreeHGlobal(preparsed);
+            }
         }
 
         void ProcessReport(Pad pad, byte[] report)

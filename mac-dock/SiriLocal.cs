@@ -304,8 +304,9 @@ namespace MacDock
         static readonly object gate = new object();
         static Process server;
         static string running, key;
-        static int port, busy;
-        static DateTime used;
+        static int port, busy, generation;
+        static bool ready;
+        static long usedTicks;
         static System.Threading.Timer idle;
         static IntPtr job;
 
@@ -329,7 +330,10 @@ namespace MacDock
                     { "messages", Messages(question, earlier) }
                 };
                 byte[] data = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(body));
-                var q = Local("/v1/chat/completions");
+                int usePort; string useKey;
+                lock (gate) { usePort = port; useKey = key; }
+                if (usePort <= 0 || string.IsNullOrEmpty(useKey)) return "The on-device model was stopped.";
+                var q = Local("/v1/chat/completions", usePort, useKey);
                 q.Method = "POST"; q.ContentType = "application/json"; q.Timeout = q.ReadWriteTimeout = 180000;
                 using (Stream s = q.GetRequestStream()) s.Write(data, 0, data.Length);
                 var text = new StringBuilder();
@@ -362,7 +366,7 @@ namespace MacDock
                 Program.Log("Siri model: " + e.Message);
                 return "The on-device model could not answer.";
             }
-            finally { used = DateTime.UtcNow; Interlocked.Decrement(ref busy); }
+            finally { Interlocked.Exchange(ref usedTicks, DateTime.UtcNow.Ticks); Interlocked.Decrement(ref busy); }
         }
 
         static List<object> Messages(string question, List<SiriTurn> earlier)
@@ -377,55 +381,209 @@ namespace MacDock
             return l;
         }
 
-        static HttpWebRequest Local(string path)
+        static HttpWebRequest Local(string path, int p, string k)
         {
-            var q = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
+            var q = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + p + path);
             q.Proxy = null; // never through a proxy: this stays on the PC
-            q.Headers["Authorization"] = "Bearer " + key;
+            q.Headers["Authorization"] = "Bearer " + k;
             return q;
+        }
+
+        static bool SafeHasExited(Process p)
+        {
+            if (p == null) return true;
+            try { return p.HasExited; }
+            catch { return true; }
+        }
+
+        static Process StartServerProcess(string exe, string args, string apiKey)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(exe, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = false;
+                psi.WindowStyle = ProcessWindowStyle.Minimized;
+                psi.WorkingDirectory = Path.GetDirectoryName(exe);
+                psi.EnvironmentVariables["LLAMA_API_KEY"] = apiKey;
+                return Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("Siri model start: " + ex.Message);
+                return null;
+            }
         }
 
         // Starts the server for this model (or keeps the running one) and waits until it has loaded. Null when ready.
         static string Start(SiriModel m, Func<bool> stopped)
         {
+            Process myServer = null;
+            int myPort = 0;
+            string myKey = null;
+            int myGen = 0;
+            Process toKill = null;
+
             lock (gate)
             {
-                if (server != null && !server.HasExited && running == m.Id) return null;
-                Kill();
+                if (server != null && !SafeHasExited(server) && running == m.Id)
+                {
+                    if (ready) return null;
+                    myServer = server;
+                    myPort = port;
+                    myKey = key;
+                    myGen = generation;
+                }
+                else
+                {
+                    toKill = DetachLocked();
+                }
+            }
+            KillProcess(toKill);
+
+            if (myServer == null)
+            {
+                if (stopped()) return null;
                 double free = new Microsoft.VisualBasic.Devices.ComputerInfo().AvailablePhysicalMemory / 1073741824.0;
                 if (free < m.FreeGb)
                     return "Not enough free memory for " + m.Name + " (" + free.ToString("0.0") + " GB free, about " + m.FreeGb.ToString("0.#") + " GB needed). Close some apps or choose a lighter model in Settings > Siri.";
+
+                int newPort;
                 var l = new TcpListener(IPAddress.Loopback, 0);
-                l.Start(); port = ((IPEndPoint)l.LocalEndpoint).Port; l.Stop();
-                key = Guid.NewGuid().ToString("N");
+                l.Start(); newPort = ((IPEndPoint)l.LocalEndpoint).Port; l.Stop();
+                string newKey = Guid.NewGuid().ToString("N");
                 string exe = SiriModels.Server;
-                // The server runs in its own minimised window, never hidden. The key goes in the environment, not on the command line.
-                Environment.SetEnvironmentVariable("LLAMA_API_KEY", key);
-                try { server = Program.StartMinimized(exe, "-m \"" + SiriModels.PathOf(m) + "\" --host 127.0.0.1 --port " + port + " -c 4096 --offline"); }
-                finally { Environment.SetEnvironmentVariable("LLAMA_API_KEY", null); }
-                if (server == null) return "The on-device model could not start.";
-                running = m.Id;
-                Tie(server);
-                try { server.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-                if (idle == null) idle = new System.Threading.Timer(_ => { if (busy == 0 && server != null && (DateTime.UtcNow - used).TotalMinutes >= 5) Stop(); }, null, 60000, 60000);
-                for (DateTime until = DateTime.UtcNow.AddMinutes(3); DateTime.UtcNow < until && !stopped(); Thread.Sleep(300))
+                if (string.IsNullOrEmpty(exe)) return "The on-device model could not start.";
+                // The server runs in its own minimised window, never hidden. The key goes only in the child's environment.
+                Process started = StartServerProcess(exe, "-m \"" + SiriModels.PathOf(m) + "\" --host 127.0.0.1 --port " + newPort + " -c 4096 --offline", newKey);
+                if (started == null) return "The on-device model could not start.";
+
+                bool discard = false;
+                lock (gate)
                 {
-                    if (server.HasExited) { Program.Log("Siri model: server exited"); Kill(); return "The on-device model could not start."; }
-                    try { var q = Local("/health"); q.Timeout = 2000; using (q.GetResponse()) return null; }
-                    catch (WebException) { } // still loading
+                    if (stopped())
+                    {
+                        discard = true;
+                    }
+                    else if (server != null && !SafeHasExited(server) && running == m.Id)
+                    {
+                        // Another caller started the same model concurrently.
+                        discard = true;
+                        myServer = server;
+                        myPort = port;
+                        myKey = key;
+                        myGen = generation;
+                        if (ready) { myServer = null; }
+                    }
+                    else
+                    {
+                        toKill = DetachLocked();
+                        server = started;
+                        running = m.Id;
+                        port = newPort;
+                        key = newKey;
+                        ready = false;
+                        myGen = ++generation;
+                        myServer = started;
+                        myPort = newPort;
+                        myKey = newKey;
+                        Tie(started);
+                        try { started.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+                        if (idle == null)
+                            idle = new System.Threading.Timer(_ =>
+                            {
+                                long ticks = Interlocked.Read(ref usedTicks);
+                                if (Interlocked.CompareExchange(ref busy, 0, 0) == 0 && ticks != 0 && (DateTime.UtcNow - new DateTime(ticks, DateTimeKind.Utc)).TotalMinutes >= 5)
+                                {
+                                    bool hasServer;
+                                    lock (gate) hasServer = server != null;
+                                    if (hasServer) Stop();
+                                }
+                            }, null, 60000, 60000);
+                    }
                 }
-                if (stopped()) return null; // it goes on loading for the next question
-                Kill();
-                return "The on-device model took too long to load.";
+                KillProcess(toKill);
+                if (discard)
+                {
+                    KillProcess(started);
+                    if (stopped()) return null;
+                    if (myServer == null) return null; // concurrent starter already became ready
+                }
             }
+
+            // Poll /health outside the lock so Stop() from the UI thread never blocks.
+            for (DateTime until = DateTime.UtcNow.AddMinutes(3); DateTime.UtcNow < until; Thread.Sleep(300))
+            {
+                if (stopped())
+                {
+                    StopIfGeneration(myGen, true);
+                    return null;
+                }
+                lock (gate)
+                {
+                    if (generation != myGen || server == null) return "The on-device model was stopped.";
+                    if (ready) return null;
+                }
+                if (SafeHasExited(myServer))
+                {
+                    Program.Log("Siri model: server exited");
+                    StopIfGeneration(myGen, false);
+                    return "The on-device model could not start.";
+                }
+                try
+                {
+                    var q = Local("/health", myPort, myKey);
+                    q.Timeout = 2000;
+                    using (var res = (HttpWebResponse)q.GetResponse())
+                    {
+                        if (res.StatusCode == HttpStatusCode.OK)
+                        {
+                            lock (gate)
+                            {
+                                if (generation != myGen || server == null) return "The on-device model was stopped.";
+                                ready = true;
+                            }
+                            return null;
+                        }
+                    }
+                }
+                catch (WebException) { } // still loading
+            }
+            StopIfGeneration(myGen, false);
+            return "The on-device model took too long to load.";
         }
 
-        public static void Stop() { lock (gate) Kill(); }
+        public static void Stop()
+        {
+            Process p;
+            lock (gate) p = DetachLocked();
+            KillProcess(p);
+        }
 
-        static void Kill()
+        static void StopIfGeneration(int gen, bool onlyIfNotReady)
+        {
+            Process p = null;
+            lock (gate)
+            {
+                if (generation == gen && (!onlyIfNotReady || !ready)) p = DetachLocked();
+            }
+            KillProcess(p);
+        }
+
+        static Process DetachLocked()
         {
             Process p = server;
-            server = null; running = null;
+            server = null;
+            running = null;
+            key = null;
+            port = 0;
+            ready = false;
+            generation++;
+            return p;
+        }
+
+        static void KillProcess(Process p)
+        {
             if (p == null) return;
             try { if (!p.HasExited) { p.Kill(); p.WaitForExit(3000); } }
             catch (Exception e) { Program.Log("Siri model stop: " + e.Message); }

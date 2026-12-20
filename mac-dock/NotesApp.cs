@@ -214,7 +214,8 @@ namespace MacDock
                 NoteItem empty = QuickNotes.Find(fresh); fresh = null;
                 if (empty != null && empty.Text.Trim().Length == 0) { QuickNotes.Remove(empty); Reload(); }
             }
-            selected = key; editor = null; page = null;
+            if (editor != null) { editor.Dispose(); editor = null; }
+            selected = key; page = null;
             if (key != null && key.StartsWith("s:"))
             {
                 page = DeskWidgets.StickyNotes().Find(x => x.Id == key.Substring(2));
@@ -254,7 +255,8 @@ namespace MacDock
             Cross();
             NoteItem n = NoteOf(selected);
             if (n == null) return;
-            QuickNotes.Remove(n); // it can be recovered from Recently Deleted, so no question, as on the Mac Reload();
+            QuickNotes.Remove(n); // it can be recovered from Recently Deleted, so no question, as on the Mac
+            Reload();
             Select(entries.Count > 0 ? entries[0].Key : null);
         }
 
@@ -605,6 +607,7 @@ namespace MacDock
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (editor != null) { editor.Dispose(); editor = null; }
             tick.Dispose();
             if (inst == this) inst = null;
             base.OnFormClosed(e);

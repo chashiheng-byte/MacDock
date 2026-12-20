@@ -151,7 +151,9 @@ namespace MacDock
             Feed.Arrived += OnNotification;
             DriveNotices.Start();
             ShellNotices.Start();
-            Feed.Changed += () => { frame = 0; };
+            Feed.Changed += OnFeedChanged;
+            Application.ApplicationExit += OnAppExit;
+            SetCfg.Saved += OnCfgSaved;
 
             timer.Interval = 50;
             timer.Tick += (s, e) => SlowTick();
@@ -172,6 +174,14 @@ namespace MacDock
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        void OnFeedChanged() { frame = 0; }
+        void OnAppExit(object s, EventArgs a) { ClipSweep(); }
+        void OnCfgSaved(string k)
+        {
+            if (k == "island-clipboard" && !IsDisposed && IsHandleCreated)
+                try { BeginInvoke((Action)SyncClipListener); } catch { }
+        }
+
         // Windows reports clipboard changes only while clipboard history is switched on.
         IntPtr clipListener;
         void SyncClipListener()
@@ -182,10 +192,19 @@ namespace MacDock
             clipListener = want != IntPtr.Zero && AddClipboardFormatListener(want) ? want : IntPtr.Zero;
         }
 
+        void RemoveClipListener()
+        {
+            if (clipListener != IntPtr.Zero)
+            {
+                try { RemoveClipboardFormatListener(clipListener); } catch { }
+                clipListener = IntPtr.Zero;
+            }
+        }
+
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            try { SyncClipListener(); ClipSweep(); Application.ApplicationExit += (s, a) => ClipSweep(); SetCfg.Saved += k => { if (k == "island-clipboard") try { BeginInvoke((Action)SyncClipListener); } catch { } }; } catch { }
+            try { SyncClipListener(); ClipSweep(); } catch { }
             // Warm up fonts, JIT and icon cache with an off-screen panel frame so the first hover doesn't hitch.
             try
             {
@@ -218,15 +237,30 @@ namespace MacDock
             if (vd != null) { vd.Limit = 0; vd.Wake(); }
         }
 
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            RemoveClipListener();
+            base.OnHandleDestroyed(e);
+        }
+
         protected override void Dispose(bool disposing)
         {
             closing = true;
+            RemoveClipListener();
+            Feed.Arrived -= OnNotification;
+            Feed.Changed -= OnFeedChanged;
+            Application.ApplicationExit -= OnAppExit;
+            SetCfg.Saved -= OnCfgSaved;
+            if (live == this) live = null;
             if (vd != null) vd.Dispose();
             if (fx != null) fx.Dispose();
             if (disposing)
             {
                 timer.Dispose();
+                gate.Dispose();
                 if (surface != null) surface.Dispose();
+                if (fmtLeft != null) { fmtLeft.Dispose(); fmtLeft = null; }
+                if (fmtRight != null) { fmtRight.Dispose(); fmtRight = null; }
                 DropContentCache();
             }
             base.Dispose(disposing);
@@ -926,8 +960,8 @@ namespace MacDock
                 else
                 {
                     using (var fb = new SolidBrush(A(Color.FromArgb(46, 255, 255, 255), alpha))) g.FillPath(fb, path);
-                    var cen = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    g.DrawStringAA("\u266B", bodyFont, white, new RectangleF(ar.X, ar.Y, ar.Width, ar.Height + 1), cen);
+                    using (var cen = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                        g.DrawStringAA("\u266B", bodyFont, white, new RectangleF(ar.X, ar.Y, ar.Width, ar.Height + 1), cen);
                 }
             }
             float tx = ax + art + 10 * Ds, bw = 3 * 30 * Ds - 6, tw = pill.Right - tx - bw - 18;
@@ -1046,8 +1080,8 @@ namespace MacDock
                 using (var badge = new SolidBrush(A(AppColor(n.App), alpha)))
                     g.FillEllipse(badge, cx, cy, d, d);
                 string initial = string.IsNullOrEmpty(n.App) ? "!" : n.App.Substring(0, 1).ToUpperInvariant();
-                var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawStringAA(initial, boldFont, white, new RectangleF(cx, cy, d, d + 1), center);
+                using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawStringAA(initial, boldFont, white, new RectangleF(cx, cy, d, d + 1), center);
             }
 
             float tx = cx + d + 12, tw = pill.Right - tx - 16;
@@ -1094,8 +1128,8 @@ namespace MacDock
                 if (IslandStack.On ? IslandStack.Shown().Count > 0 : MediaCardOn && Feed.Media != null) return;
                 DrawTile(g, new RectangleF(pill.Left + IslandTheme.CardInset - (float)gestureX.Value, pill.Top + y, pill.Width - 2 * IslandTheme.CardInset, Math.Max(28, BodyH - 2 - HubHomeHeight())), alpha);
                 y += Math.Max(0, (BodyH - HubHomeHeight() - 28) / 2);
-                var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawStringAA(NotifsOn ? "No notifications" : "Notifications are off", bodyFont, gray, new RectangleF(pill.Left, pill.Top + y, pill.Width, 28), center);
+                using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawStringAA(NotifsOn ? "No notifications" : "Notifications are off", bodyFont, gray, new RectangleF(pill.Left, pill.Top + y, pill.Width, 28), center);
                 return;
             }
 
@@ -1130,8 +1164,8 @@ namespace MacDock
             var clear = new Rectangle((int)(pill.Left + pill.Width / 2 - 45 * Ds), (int)(pill.Top + y), (int)(90 * Ds), (int)(24 * Ds));
             bool less = openGroup != null;
             hits.Add(new Hit { Rect = clear, Click = less ? (Action)(() => openGroup = null) : Feed.ClearAll });
-            var mid = new StringFormat(left) { Alignment = StringAlignment.Center };
-            g.DrawStringAA(less ? "Show less" : "Clear", nameFont, gray, new RectangleF(clear.Left, clear.Top, clear.Width, clear.Height), mid);
+            using (var mid = new StringFormat(left) { Alignment = StringAlignment.Center })
+                g.DrawStringAA(less ? "Show less" : "Clear", nameFont, gray, new RectangleF(clear.Left, clear.Top, clear.Width, clear.Height), mid);
         }
 
         // One plain line: title on the left, time on the right.
@@ -1149,8 +1183,8 @@ namespace MacDock
             else
             {
                 using (var badge = new SolidBrush(AppColor(n.App))) g.FillEllipse(badge, ix, iy, d, d);
-                var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                g.DrawStringAA(string.IsNullOrEmpty(n.App) ? "!" : n.App.Substring(0, 1).ToUpperInvariant(), boldFont, white, new RectangleF(ix, iy, d, d + 1), c);
+                using (var c = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawStringAA(string.IsNullOrEmpty(n.App) ? "!" : n.App.Substring(0, 1).ToUpperInvariant(), boldFont, white, new RectangleF(ix, iy, d, d + 1), c);
             }
             // A picture sits at the far right, and the time moves in to make room for it.
             Bitmap shot = NotifPhotos.Get(n.Image, PhotoReady);

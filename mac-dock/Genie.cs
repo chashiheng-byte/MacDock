@@ -125,6 +125,19 @@ namespace MacDock
             thread.Start();
         }
 
+        static Timer keysTimer;
+
+        static void StopKeysTimer()
+        {
+            Timer kt = keysTimer;
+            keysTimer = null;
+            if (kt != null)
+            {
+                try { kt.Stop(); } catch { }
+                try { kt.Dispose(); } catch { }
+            }
+        }
+
         static void Run()
         {
             try
@@ -143,14 +156,15 @@ namespace MacDock
                     ownHooks.Add(SetWinEventHook(range[0], range[1], IntPtr.Zero, proc, self, 0, WINEVENT_OUTOFCONTEXT));
                 overlay = o;
                 o.Prepare();
-                var keys = new Timer { Interval = 15 };
-                keys.Tick += (s, e) => { try { Keys(); } catch (Exception ex) { Program.Log(ex); } };
-                keys.Start();
+                keysTimer = new Timer { Interval = 15 };
+                keysTimer.Tick += (s, e) => { try { Keys(); } catch (Exception ex) { Program.Log(ex); } };
+                keysTimer.Start();
                 lastForeground = GetForegroundWindow();
                 Ready(lastForeground);
                 Application.Run();
             }
             catch (Exception ex) { Program.Log(ex); }
+            finally { StopKeysTimer(); }
         }
         // Windows starts its own minimize animation before we hear about the minimize, and it cannot be cancelled afterwards, so
         // it has to be off for the window in advance: a window that is about to be minimized is the foreground one.
@@ -405,6 +419,7 @@ namespace MacDock
             thread = null;
             bool posted = Post(() =>
             {
+                StopKeysTimer();
                 if (hook != IntPtr.Zero) { UnhookWinEvent(hook); hook = IntPtr.Zero; }
                 if (fgHook != IntPtr.Zero) { UnhookWinEvent(fgHook); fgHook = IntPtr.Zero; }
                 if (moveHook != IntPtr.Zero) { UnhookWinEvent(moveHook); moveHook = IntPtr.Zero; }
@@ -1089,23 +1104,27 @@ namespace MacDock
         double paintT; int paintBuffer; Picture painted; Exception paintError;
         volatile bool closing;
         bool paintStarted;
+        System.Threading.Thread paintThread;
 
         void EnsurePainter()
         {
-            if (paintStarted) return;
+            if (paintStarted || closing) return;
             paintStarted = true;
-            new System.Threading.Thread(Paint) { IsBackground = true, Name = "genie-draw", Priority = System.Threading.ThreadPriority.AboveNormal }.Start();
+            paintThread = new System.Threading.Thread(Paint) { IsBackground = true, Name = "genie-draw", Priority = System.Threading.ThreadPriority.AboveNormal };
+            paintThread.Start();
         }
 
         void Paint()
         {
             while (true)
             {
-                paintGo.WaitOne();
+                try { paintGo.WaitOne(); }
+                catch (ObjectDisposedException) { return; }
                 if (closing) return;
                 try { painted = Render(paintT, paintBuffer); }
                 catch (Exception ex) { paintError = ex; }
-                paintDone.Set();
+                try { paintDone.Set(); }
+                catch (ObjectDisposedException) { return; }
             }
         }
 
@@ -2241,7 +2260,7 @@ namespace MacDock
             if (flew)
             {
                 Genie.Rebuild();
-                if (!IsDisposed) BeginInvoke(new Action(() => { if (!running && armed == IntPtr.Zero) Genie.ReadyFront(); }));
+                if (!IsDisposed && !closing) BeginInvoke(new Action(() => { if (!running && armed == IntPtr.Zero) Genie.ReadyFront(); }));
             }
         }
 
@@ -2568,12 +2587,31 @@ namespace MacDock
         {
             if (disposing)
             {
+                closing = true;
                 try { Cancel(); } catch { }
-                closing = true; paintGo.Set();
-                try { if (gpu != null) { gpu.Dispose(); gpu = null; } } catch { }
-                try { ReleaseDib(); } catch { }
                 try { vsync.Dispose(); } catch { }
                 try { watchdog.Dispose(); } catch { }
+                try { paintGo.Set(); } catch { }
+                bool painterExited = true;
+                System.Threading.Thread pt = paintThread;
+                paintThread = null;
+                if (pt != null && pt.IsAlive)
+                {
+                    try { painterExited = pt.Join(1000); }
+                    catch { painterExited = !pt.IsAlive; }
+                }
+                try { if (gpu != null) { gpu.Dispose(); gpu = null; } } catch { }
+                try { DropReady(); } catch { }
+                if (painterExited)
+                {
+                    try { ReleaseDib(); } catch { }
+                    try { paintGo.Dispose(); } catch { }
+                    try { paintDone.Dispose(); } catch { }
+                }
+                else
+                {
+                    Program.Log("genie-draw thread did not exit before dispose; skipping DIB and event disposal");
+                }
                 try { if (layer != null) layer.Dispose(); } catch { }
                 try { if (offHost != null) { offHost.Dispose(); offHost = null; } } catch { }
                 lock (cache) { foreach (var kv in cache) { try { kv.Value.Dispose(); } catch { } } cache.Clear(); }

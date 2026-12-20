@@ -144,41 +144,43 @@ namespace MacDock
                 h = IslandCfg.CardSlot(Ds);
             }
             Point cur = PointToClient(System.Windows.Forms.Cursor.Position);
-            var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            if (says != null)
+            using (var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
-                var tile = new RectangleF(left, top, w, h);
-                DrawTile(g, tile, alpha);
-                g.DrawStringAA(says, bodyFont, gray, tile, mid);
-                top += h + gap;
-            }
-            foreach (IIslandCard card in l)
-            {
-                var tile = new RectangleF(left, top, w, h);
-                DrawTile(g, tile, alpha);
-                DrawTint(g, tile, card.Id, alpha);
-                if (card == l[0]) cardTile = tile;
-                inTile = true;
-                using (var wb = new SolidBrush(A(Color.White, alpha)))
-                using (var gb = new SolidBrush(A(Color.FromArgb(150, 255, 255, 255), alpha)))
+                if (says != null)
                 {
-                    var c = new IslandCardContext { G = g, Scale = Ds, Alpha = alpha, White = wb, Gray = gb, Cursor = cur, AddHit = (rc, click) => hits.Add(new Hit { Rect = rc, Click = click }) };
-                    try { DrawOnTile(card, c, tile, 0); }
-                    catch (Exception ex) { Program.Log("Island tab card " + card.Id + ": " + ex.Message); }
+                    var tile = new RectangleF(left, top, w, h);
+                    DrawTile(g, tile, alpha);
+                    g.DrawStringAA(says, bodyFont, gray, tile, mid);
+                    top += h + gap;
                 }
-                inTile = false;
-                ExpandTap(card.Id, tile);
-                top += h + gap;
+                foreach (IIslandCard card in l)
+                {
+                    var tile = new RectangleF(left, top, w, h);
+                    DrawTile(g, tile, alpha);
+                    DrawTint(g, tile, card.Id, alpha);
+                    if (card == l[0]) cardTile = tile;
+                    inTile = true;
+                    using (var wb = new SolidBrush(A(Color.White, alpha)))
+                    using (var gb = new SolidBrush(A(Color.FromArgb(150, 255, 255, 255), alpha)))
+                    {
+                        var c = new IslandCardContext { G = g, Scale = Ds, Alpha = alpha, White = wb, Gray = gb, Cursor = cur, AddHit = (rc, click) => hits.Add(new Hit { Rect = rc, Click = click }) };
+                        try { DrawOnTile(card, c, tile, 0); }
+                        catch (Exception ex) { Program.Log("Island tab card " + card.Id + ": " + ex.Message); }
+                    }
+                    inTile = false;
+                    ExpandTap(card.Id, tile);
+                    top += h + gap;
+                }
+                if (button == null) return;
+                float bw = g.MeasureStringAA(button, nameFont).Width + 32 * Ds, bh = 30 * Ds;
+                var on = new Rectangle((int)(pill.Left + (pill.Width - bw) / 2), (int)(pill.Top + y + BodyH - 2 - bh - 2), (int)bw, (int)bh);
+                hits.Add(new Hit { Rect = on, Click = act });
+                using (var path = Layered.RoundedRect(on, on.Height / 2))
+                using (var fill = new SolidBrush(A(!PressFx.On && on.Contains(cur) ? IslandTheme.PillActive : IslandTheme.PillFill, alpha)))
+                using (var hair = new Pen(A(IslandTheme.Rim, alpha), 1f))
+                { g.FillPath(fill, path); if (!GlassRim.Around(g, on, on.Height / 2f, alpha / 255f * GlassRim.Soft)) g.DrawPath(hair, path); }
+                g.DrawStringAA(button, nameFont, white, on, mid);
             }
-            if (button == null) return;
-            float bw = g.MeasureStringAA(button, nameFont).Width + 32 * Ds, bh = 30 * Ds;
-            var on = new Rectangle((int)(pill.Left + (pill.Width - bw) / 2), (int)(pill.Top + y + BodyH - 2 - bh - 2), (int)bw, (int)bh);
-            hits.Add(new Hit { Rect = on, Click = act });
-            using (var path = Layered.RoundedRect(on, on.Height / 2))
-            using (var fill = new SolidBrush(A(!PressFx.On && on.Contains(cur) ? IslandTheme.PillActive : IslandTheme.PillFill, alpha)))
-            using (var hair = new Pen(A(IslandTheme.Rim, alpha), 1f))
-            { g.FillPath(fill, path); if (!GlassRim.Around(g, on, on.Height / 2f, alpha / 255f * GlassRim.Soft)) g.DrawPath(hair, path); }
-            g.DrawStringAA(button, nameFont, white, on, mid);
         }
     }
 

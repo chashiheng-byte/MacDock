@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -43,8 +44,18 @@ namespace MacDock
                 session = new Session { Address = address, Name = DeviceName ?? "Android" };
                 Say("Connecting...");
                 Session s = session;
-                new Thread(() => Run(s, Calls)) { IsBackground = true, Name = "MacDock Android calls" }.Start();
-                new Thread(() => Run(s, Texts)) { IsBackground = true, Name = "MacDock Android SMS" }.Start();
+                s.Enter();
+                try
+                {
+                    new Thread(() => Run(s, Calls)) { IsBackground = true, Name = "MacDock Android calls" }.Start();
+                }
+                catch { s.Leave(); throw; }
+                s.Enter();
+                try
+                {
+                    new Thread(() => Run(s, Texts)) { IsBackground = true, Name = "MacDock Android SMS" }.Start();
+                }
+                catch { s.Leave(); throw; }
             }
         }
 
@@ -63,20 +74,47 @@ namespace MacDock
         {
             public ulong Address;
             public string Name;
-            public readonly ManualResetEvent Stopped = new ManualResetEvent(false);
+            readonly ManualResetEvent stopped = new ManualResetEvent(false);
             public bool CallsUp, SmsUp, CallsTried, SmsTried;
             readonly List<StreamSocket> sockets = new List<StreamSocket>();
+            volatile bool closed;
+            bool disposed;
+            int activeThreads;
 
-            public bool Done { get { return Stopped.WaitOne(0); } }
-            public void Add(StreamSocket s) { lock (sockets) { if (Done) { s.Dispose(); throw new OperationCanceledException(); } sockets.Add(s); } }
+            public bool Done { get { return closed; } }
+            public void Enter() { Interlocked.Increment(ref activeThreads); }
+            public void Leave()
+            {
+                if (Interlocked.Decrement(ref activeThreads) == 0) TryDisposeEvent();
+            }
+            public bool Wait(int ms)
+            {
+                if (closed) return true;
+                try { return stopped.WaitOne(ms); }
+                catch (ObjectDisposedException) { return true; }
+            }
+            public void Add(StreamSocket s) { lock (sockets) { if (closed) { s.Dispose(); throw new OperationCanceledException(); } sockets.Add(s); } }
             public void Drop(StreamSocket s) { lock (sockets) sockets.Remove(s); try { s.Dispose(); } catch { } }
             public void Close()
             {
                 lock (sockets)
                 {
-                    Stopped.Set();
+                    closed = true;
+                    if (!disposed) try { stopped.Set(); } catch (ObjectDisposedException) { }
                     foreach (StreamSocket s in sockets) try { s.Dispose(); } catch { }
                     sockets.Clear();
+                }
+                TryDisposeEvent();
+            }
+            void TryDisposeEvent()
+            {
+                lock (sockets)
+                {
+                    if (!disposed && closed && Interlocked.CompareExchange(ref activeThreads, 0, 0) == 0)
+                    {
+                        disposed = true;
+                        try { stopped.Dispose(); } catch { }
+                    }
                 }
             }
         }
@@ -93,33 +131,40 @@ namespace MacDock
         // Keeps one service connected until the session is closed, backing off up to a minute.
         static void Run(Session s, Func<Session, StreamSocket, int> serve)
         {
-            bool calls = serve == (Func<Session, StreamSocket, int>)Calls;
-            int wait = 5;
-            string lastError = null;
-            while (!s.Done)
+            try
             {
-                StreamSocket socket = null;
-                int pause = 0;
-                try
+                bool calls = serve == (Func<Session, StreamSocket, int>)Calls;
+                int wait = 5;
+                string lastError = null;
+                while (!s.Done)
                 {
-                    socket = Connect(s, calls ? CallService : SmsService);
-                    pause = serve(s, socket);
+                    StreamSocket socket = null;
+                    int pause = 0;
+                    try
+                    {
+                        socket = Connect(s, calls ? CallService : SmsService);
+                        pause = serve(s, socket);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (!s.Done && lastError != ex.Message) { lastError = ex.Message; Program.Log("android " + (calls ? "calls: " : "sms: ") + ex.Message.Trim()); }
+                    }
+                    if (socket != null) s.Drop(socket);
+                    if (s.Done) return;
+                    if (pause == 0)
+                    {
+                        if (calls) { s.CallsUp = false; s.CallsTried = true; } else { s.SmsUp = false; s.SmsTried = true; }
+                        Report(s);
+                        pause = wait;
+                        wait = Math.Min(wait * 2, 60);
+                    }
+                    else wait = 5; // left on purpose (a call): still counts as connected
+                    if (s.Wait(pause * 1000)) return;
                 }
-                catch (Exception ex)
-                {
-                    if (!s.Done && lastError != ex.Message) { lastError = ex.Message; Program.Log("android " + (calls ? "calls: " : "sms: ") + ex.Message.Trim()); }
-                }
-                if (socket != null) s.Drop(socket);
-                if (s.Done) return;
-                if (pause == 0)
-                {
-                    if (calls) { s.CallsUp = false; s.CallsTried = true; } else { s.SmsUp = false; s.SmsTried = true; }
-                    Report(s);
-                    pause = wait;
-                    wait = Math.Min(wait * 2, 60);
-                }
-                else wait = 5; // left on purpose (a call): still counts as connected
-                if (s.Stopped.WaitOne(pause * 1000)) return;
+            }
+            finally
+            {
+                s.Leave();
             }
         }
 
@@ -127,7 +172,7 @@ namespace MacDock
         {
             for (int i = 0; op.Status == AsyncStatus.Started; i++)
             {
-                if (s.Stopped.WaitOne(20) || (seconds > 0 && i > seconds * 50)) { op.Cancel(); throw new TimeoutException("no answer from the phone"); }
+                if (s.Wait(20) || (seconds > 0 && i > seconds * 50)) { op.Cancel(); throw new TimeoutException("no answer from the phone"); }
             }
             if (op.Status != AsyncStatus.Completed) throw new IOException(op.ErrorCode == null ? "cancelled" : op.ErrorCode.Message);
         }
@@ -143,13 +188,26 @@ namespace MacDock
                 var query = device.GetRfcommServicesForIdAsync(RfcommServiceId.FromShortId(id), BluetoothCacheMode.Uncached);
                 Finish(query, s, 30);
                 var found = query.GetResults();
-                if (found.Services.Count == 0) throw new IOException("the phone is out of reach or does not offer this");
-                var socket = new StreamSocket();
-                s.Add(socket);
-                var connect = socket.ConnectAsync(found.Services[0].ConnectionHostName, found.Services[0].ConnectionServiceName, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication);
-                try { Finish(connect, s, 30); }
-                catch { s.Drop(socket); throw; }
-                return socket;
+                try
+                {
+                    if (found == null || found.Services.Count == 0) throw new IOException("the phone is out of reach or does not offer this");
+                    var hostName = found.Services[0].ConnectionHostName;
+                    var serviceName = found.Services[0].ConnectionServiceName;
+                    var socket = new StreamSocket();
+                    s.Add(socket);
+                    var connect = socket.ConnectAsync(hostName, serviceName, SocketProtectionLevel.BluetoothEncryptionAllowNullAuthentication);
+                    try { Finish(connect, s, 30); }
+                    catch { s.Drop(socket); throw; }
+                    return socket;
+                }
+                finally
+                {
+                    if (found != null && found.Services != null)
+                    {
+                        foreach (RfcommDeviceService svc in found.Services)
+                            try { if (svc != null) svc.Dispose(); } catch { }
+                    }
+                }
             }
         }
 
@@ -166,56 +224,74 @@ namespace MacDock
         // to send the call's sound to. Returns the seconds to stay away (0: the link failed).
         static int Calls(Session s, StreamSocket socket)
         {
-            var w = new DataWriter(socket.OutputStream);
-            var r = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial };
-            var pending = new StringBuilder();
-            Func<int, string> next = seconds =>
+            const int MaxAskLines = 128;
+            const int MaxSeenLines = 128;
+            const int AskTimeoutMs = 30000;
+            using (var w = new DataWriter(socket.OutputStream))
+            using (var r = new DataReader(socket.InputStream) { InputStreamOptions = InputStreamOptions.Partial })
             {
+                var pending = new List<byte>();
+                Func<int, string> next = seconds =>
+                {
+                    while (true)
+                    {
+                        int end = pending.FindIndex(b => b == (byte)'\r' || b == (byte)'\n');
+                        if (end >= 0)
+                        {
+                            byte[] lineBytes = end > 0 ? pending.GetRange(0, end).ToArray() : null;
+                            pending.RemoveRange(0, end + 1);
+                            if (lineBytes != null) return Encoding.UTF8.GetString(lineBytes);
+                            continue;
+                        }
+                        if (pending.Count > 4096) throw new IOException("bad data from the phone");
+                        var load = r.LoadAsync(512);
+                        Finish(load, s, seconds);
+                        if (load.GetResults() == 0) throw new IOException("the phone closed the link");
+                        var bytes = new byte[r.UnconsumedBufferLength];
+                        r.ReadBytes(bytes);
+                        pending.AddRange(bytes);
+                    }
+                };
+                var seen = new List<string>();
+                Func<string, string> ask = command =>
+                {
+                    Write(s, w, Encoding.ASCII.GetBytes(command + "\r"));
+                    string info = "";
+                    var watch = Stopwatch.StartNew();
+                    for (int lines = 0; lines < MaxAskLines; lines++)
+                    {
+                        int remain = (int)((AskTimeoutMs - watch.ElapsedMilliseconds + 999) / 1000);
+                        if (remain <= 0) throw new TimeoutException("phone did not finish " + command);
+                        string line = next(Math.Min(20, remain));
+                        if (line == "OK") return info;
+                        if (line == "ERROR") throw new IOException("the phone refused " + command);
+                        if (line.StartsWith("+") && !line.StartsWith("+CIEV")) info = line;
+                        else
+                        {
+                            if (seen.Count >= MaxSeenLines) seen.RemoveAt(0);
+                            seen.Add(line);
+                        }
+                    }
+                    throw new IOException("too many unexpected responses for " + command);
+                };
+                ask("AT+BRSF=4"); // caller ID only
+                string[] indicators = Regex.Matches(ask("AT+CIND=?"), "\\(\"([a-z]+)\"").Cast<Match>().Select(m => m.Groups[1].Value).ToArray();
+                string[] values = ask("AT+CIND?").Replace("+CIND:", "").Split(',');
+                ask("AT+CMER=3,0,0,1");
+                ask("AT+CLIP=1");
+                s.CallsUp = true; s.CallsTried = true; Report(s);
+                // Already in a call: leave at once.
+                int call = Array.IndexOf(indicators, "call");
+                if (call >= 0 && call < values.Length && values[call].Trim() == "1") return 30;
+                bool ringing = false;
                 while (true)
                 {
-                    string all = pending.ToString();
-                    int end = all.IndexOfAny(new[] { '\r', '\n' });
-                    if (end >= 0) { pending.Remove(0, end + 1); if (end > 0) return all.Substring(0, end); continue; }
-                    if (pending.Length > 4096) throw new IOException("bad data from the phone");
-                    var load = r.LoadAsync(512);
-                    Finish(load, s, seconds);
-                    if (load.GetResults() == 0) throw new IOException("the phone closed the link");
-                    var bytes = new byte[r.UnconsumedBufferLength];
-                    r.ReadBytes(bytes);
-                    pending.Append(Encoding.UTF8.GetString(bytes));
+                    string line;
+                    if (seen.Count > 0) { line = seen[0]; seen.RemoveAt(0); }
+                    else line = next(ringing ? 8 : 0);
+                    if (line.StartsWith("+CLIP:")) { Ring(s, line); return 60; }
+                    if (line == "RING") { if (ringing) { Ring(s, ""); return 60; } ringing = true; }
                 }
-            };
-            var seen = new List<string>();
-            Func<string, string> ask = command =>
-            {
-                Write(s, w, Encoding.ASCII.GetBytes(command + "\r"));
-                string info = "";
-                while (true)
-                {
-                    string line = next(20);
-                    if (line == "OK") return info;
-                    if (line == "ERROR") throw new IOException("the phone refused " + command);
-                    if (line.StartsWith("+") && !line.StartsWith("+CIEV")) info = line;
-                    else seen.Add(line);
-                }
-            };
-            ask("AT+BRSF=4"); // caller ID only
-            string[] indicators = Regex.Matches(ask("AT+CIND=?"), "\\(\"([a-z]+)\"").Cast<Match>().Select(m => m.Groups[1].Value).ToArray();
-            string[] values = ask("AT+CIND?").Replace("+CIND:", "").Split(',');
-            ask("AT+CMER=3,0,0,1");
-            ask("AT+CLIP=1");
-            s.CallsUp = true; s.CallsTried = true; Report(s);
-            // Already in a call: leave at once.
-            int call = Array.IndexOf(indicators, "call");
-            if (call >= 0 && call < values.Length && values[call].Trim() == "1") return 30;
-            bool ringing = false;
-            while (true)
-            {
-                string line;
-                if (seen.Count > 0) { line = seen[0]; seen.RemoveAt(0); }
-                else line = next(ringing ? 8 : 0);
-                if (line.StartsWith("+CLIP:")) { Ring(s, line); return 60; }
-                if (line == "RING") { if (ringing) { Ring(s, ""); return 60; } ringing = true; }
             }
         }
 
@@ -277,50 +353,75 @@ namespace MacDock
             Write(s, w, new[] { op, (byte)(length >> 8), (byte)length }.Concat(body).ToArray());
             byte[] head = Load(s, r, 3);
             int rest = (head[1] << 8 | head[2]) - 3;
+            if (rest < 0 || rest > 65535) throw new IOException("invalid OBEX packet length");
             return new[] { head[0] }.Concat(rest > 0 ? Load(s, r, rest) : new byte[0]).ToArray();
         }
 
         static int Texts(Session s, StreamSocket socket)
         {
-            var w = new DataWriter(socket.OutputStream);
-            var r = new DataReader(socket.InputStream);
-            // Version 1.0, no flags, 8 KB packets. The phone stays silent until "Message access" is allowed.
-            byte[] res = Obex(s, w, r, 0x80, new byte[] { 0x10, 0, 0x20, 0 }.Concat(Header(0x46, MapTarget)).ToArray());
-            byte[] id = res[0] == 0xA0 ? Find(res, 5, 0xCB) : null;
-            if (id == null) throw new IOException("Message access was refused");
-            byte[] connection = new byte[] { 0xCB }.Concat(id).ToArray();
-            foreach (string folder in new[] { "telecom", "msg" })
-                if (Obex(s, w, r, 0x85, new byte[] { 2, 0 }.Concat(connection).Concat(NameHeader(folder)).ToArray())[0] != 0xA0)
-                    throw new IOException("the phone has no message folder");
-            // MaxListCount 10, SubjectLength 255.
-            byte[] list = connection.Concat(Header(0x42, Encoding.ASCII.GetBytes("x-bt/MAP-msg-listing\0"))).Concat(NameHeader("inbox"))
-                .Concat(Header(0x4C, new byte[] { 0x01, 2, 0, 10, 0x13, 1, 255 })).ToArray();
-            HashSet<string> known = null;
-            do
+            const int MaxObexPackets = 128;
+            const int MaxEmptyBodyPackets = 8;
+            const int ObexListTimeoutMs = 60000;
+            using (var w = new DataWriter(socket.OutputStream))
+            using (var r = new DataReader(socket.InputStream))
             {
-                var xml = new MemoryStream();
-                res = Obex(s, w, r, 0x83, list);
-                while (true)
+                // Version 1.0, no flags, 8 KB packets. The phone stays silent until "Message access" is allowed.
+                byte[] res = Obex(s, w, r, 0x80, new byte[] { 0x10, 0, 0x20, 0 }.Concat(Header(0x46, MapTarget)).ToArray());
+                byte[] id = res[0] == 0xA0 ? Find(res, 5, 0xCB) : null;
+                if (id == null) throw new IOException("Message access was refused");
+                byte[] connection = new byte[] { 0xCB }.Concat(id).ToArray();
+                foreach (string folder in new[] { "telecom", "msg" })
+                    if (Obex(s, w, r, 0x85, new byte[] { 2, 0 }.Concat(connection).Concat(NameHeader(folder)).ToArray())[0] != 0xA0)
+                        throw new IOException("the phone has no message folder");
+                // MaxListCount 10, SubjectLength 255.
+                byte[] list = connection.Concat(Header(0x42, Encoding.ASCII.GetBytes("x-bt/MAP-msg-listing\0"))).Concat(NameHeader("inbox"))
+                    .Concat(Header(0x4C, new byte[] { 0x01, 2, 0, 10, 0x13, 1, 255 })).ToArray();
+                HashSet<string> known = null;
+                do
                 {
-                    byte[] part = Find(res, 1, 0x48) ?? Find(res, 1, 0x49);
-                    if (part != null) xml.Write(part, 0, part.Length);
-                    if (res[0] != 0x90) break;
-                    if (xml.Length > 262144) throw new IOException("message list too large");
-                    res = Obex(s, w, r, 0x83, connection);
+                    byte[] xmlBytes;
+                    using (var xml = new MemoryStream())
+                    {
+                        var watch = Stopwatch.StartNew();
+                        int packets = 0;
+                        int emptyPackets = 0;
+                        res = Obex(s, w, r, 0x83, list);
+                        while (true)
+                        {
+                            packets++;
+                            byte[] part = Find(res, 1, 0x48) ?? Find(res, 1, 0x49);
+                            if (part != null && part.Length > 0)
+                            {
+                                xml.Write(part, 0, part.Length);
+                                emptyPackets = 0;
+                            }
+                            else if (res[0] == 0x90)
+                            {
+                                emptyPackets++;
+                                if (emptyPackets >= MaxEmptyBodyPackets) throw new IOException("phone stalled sending message list");
+                            }
+                            if (res[0] != 0x90) break;
+                            if (xml.Length > 262144) throw new IOException("message list too large");
+                            if (packets >= MaxObexPackets) throw new IOException("too many OBEX packets in message list");
+                            if (watch.ElapsedMilliseconds > ObexListTimeoutMs) throw new TimeoutException("timed out reading message list");
+                            res = Obex(s, w, r, 0x83, connection);
+                        }
+                        if (res[0] != 0xA0) throw new IOException("the phone would not list messages");
+                        xmlBytes = xml.ToArray();
+                    }
+                    List<Text> texts = Listing(xmlBytes);
+                    if (!s.SmsUp) { s.SmsUp = true; s.SmsTried = true; Report(s); }
+                    // The first list is what was already there.
+                    if (known != null)
+                        foreach (Text t in texts.AsEnumerable().Reverse())
+                            if (!t.Read && !known.Contains(t.Handle))
+                                PhoneLink.Post("bt:sms:" + t.Handle, "Messages", s.Name, t.From, t.Body, t.Time, true);
+                    if (known == null) known = new HashSet<string>();
+                    foreach (Text t in texts) known.Add(t.Handle);
                 }
-                if (res[0] != 0xA0) throw new IOException("the phone would not list messages");
-                List<Text> texts = Listing(xml.ToArray());
-                if (!s.SmsUp) { s.SmsUp = true; s.SmsTried = true; Report(s); }
-                // The first list is what was already there.
-                if (known != null)
-                    foreach (Text t in texts.AsEnumerable().Reverse())
-                        if (!t.Read && !known.Contains(t.Handle))
-                            PhoneLink.Post("bt:sms:" + t.Handle, "Messages", s.Name, t.From, t.Body, t.Time, true);
-                if (known == null) known = new HashSet<string>();
-                foreach (Text t in texts) known.Add(t.Handle);
+                while (!s.Wait(15000));
+                return 0;
             }
-            while (!s.Stopped.WaitOne(15000));
-            return 0;
         }
 
         sealed class Text { public string Handle, From, Body; public DateTime Time; public bool Read; }
@@ -328,9 +429,11 @@ namespace MacDock
         static List<Text> Listing(byte[] xml)
         {
             var result = new List<Text>();
-            if (xml.Length == 0) return result;
+            if (xml == null || xml.Length == 0) return result;
+            string text = Encoding.UTF8.GetString(xml).TrimStart('\uFEFF');
             var doc = new XmlDocument { XmlResolver = null };
-            using (var reader = XmlReader.Create(new MemoryStream(xml), new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, CheckCharacters = false }))
+            using (var sr = new StringReader(text))
+            using (var reader = XmlReader.Create(sr, new XmlReaderSettings { DtdProcessing = DtdProcessing.Ignore, XmlResolver = null, CheckCharacters = false }))
                 doc.Load(reader);
             foreach (XmlElement m in doc.GetElementsByTagName("msg"))
             {

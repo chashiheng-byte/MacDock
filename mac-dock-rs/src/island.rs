@@ -150,14 +150,14 @@ impl Island {
             for _ in 0..3 {
                 if OpenClipboard(None).is_ok() {
                     if let Ok(h) = GetClipboardData(13) {
-                        let p = GlobalLock(HGLOBAL(h.0)) as *const u16;
+                        let g = HGLOBAL(h.0);
+                        let p = GlobalLock(g) as *const u16;
                         if !p.is_null() {
-                            let mut n = 0;
-                            while *p.add(n) != 0 && n < 4000 {
-                                n += 1;
-                            }
-                            let t = String::from_utf16_lossy(std::slice::from_raw_parts(p, n)).trim().to_string();
-                            let _ = GlobalUnlock(HGLOBAL(h.0));
+                            let max_u16 = (GlobalSize(g) / 2).min(4000);
+                            let raw = std::slice::from_raw_parts(p, max_u16);
+                            let n = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                            let t = String::from_utf16_lossy(&raw[..n]).trim().to_string();
+                            let _ = GlobalUnlock(g);
                             if !t.is_empty() {
                                 self.clips.retain(|c| *c != t);
                                 self.clips.insert(0, t.clone());
@@ -486,10 +486,18 @@ pub fn set_clipboard_text(t: &str) {
             let _ = EmptyClipboard();
             let w: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
             if let Ok(hm) = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2) {
-                let p = GlobalLock(hm) as *mut u16;
-                std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
-                let _ = GlobalUnlock(hm);
-                let _ = SetClipboardData(13, Some(windows::Win32::Foundation::HANDLE(hm.0)));
+                if !hm.0.is_null() {
+                    let p = GlobalLock(hm) as *mut u16;
+                    if p.is_null() {
+                        let _ = GlobalFree(Some(hm));
+                    } else {
+                        std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
+                        let _ = GlobalUnlock(hm);
+                        if SetClipboardData(13, Some(windows::Win32::Foundation::HANDLE(hm.0))).is_err() {
+                            let _ = GlobalFree(Some(hm));
+                        }
+                    }
+                }
             }
             let _ = CloseClipboard();
         }

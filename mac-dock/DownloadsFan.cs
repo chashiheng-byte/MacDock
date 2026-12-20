@@ -49,7 +49,7 @@ namespace MacDock
         }
 
         // Items (with their shell icons) are cached per folder and re-read only when the folder changes, so reopening is instant.
-        sealed class Loaded { public DateTime Stamp; public List<FanItem> List; public volatile bool ThumbsDone; }
+        sealed class Loaded { public DateTime Stamp; public List<FanItem> List; public volatile bool ThumbsDone; public int Refs; public bool Evicted; }
         static readonly Dictionary<string, Loaded> cache = new Dictionary<string, Loaded>(StringComparer.OrdinalIgnoreCase);
         volatile List<FanItem> arrived;
         volatile bool loading;
@@ -60,6 +60,19 @@ namespace MacDock
         string folder; Loaded cur; int thumbTick;
         static readonly HashSet<string> inflight = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        static void DisposeLoaded(Loaded ld)
+        {
+            if (ld == null || ld.List == null) return;
+            foreach (FanItem it in ld.List)
+            {
+                if (it == null) continue;
+                if (it.LabelNormal != null) { try { it.LabelNormal.Pix.Dispose(); } catch { } it.LabelNormal = null; }
+                if (it.LabelHot != null) { try { it.LabelHot.Pix.Dispose(); } catch { } it.LabelHot = null; }
+                if (it.Thumb != null) { try { it.Thumb.Dispose(); } catch { } it.Thumb = null; }
+                if (it.Icon != null) { try { it.Icon.Dispose(); } catch { } it.Icon = null; }
+            }
+        }
+
         static Loaded Cached(string folder)
         {
             if (AppInfo.Slow(folder)) { Loaded last; lock (cache) cache.TryGetValue(folder, out last); return last; } // shown as it was; Prefetch re-checks it off the UI thread
@@ -68,6 +81,39 @@ namespace MacDock
             Loaded hit;
             lock (cache) cache.TryGetValue(folder, out hit);
             return hit != null && hit.Stamp == stamp ? hit : null;
+        }
+
+        static Loaded AcquireCached(string folder)
+        {
+            if (AppInfo.Slow(folder))
+            {
+                lock (cache)
+                {
+                    Loaded last;
+                    if (cache.TryGetValue(folder, out last) && last != null) { last.Refs++; return last; }
+                    return null;
+                }
+            }
+            DateTime stamp = DateTime.MinValue;
+            try { stamp = Directory.GetLastWriteTimeUtc(folder); } catch { }
+            lock (cache)
+            {
+                Loaded hit;
+                if (cache.TryGetValue(folder, out hit) && hit != null && hit.Stamp == stamp) { hit.Refs++; return hit; }
+                return null;
+            }
+        }
+
+        static void ReleaseLoaded(Loaded ld)
+        {
+            if (ld == null) return;
+            bool shouldDispose = false;
+            lock (cache)
+            {
+                if (ld.Refs > 0) ld.Refs--;
+                if (ld.Refs == 0 && ld.Evicted) shouldDispose = true;
+            }
+            if (shouldDispose) DisposeLoaded(ld);
         }
 
         // Reads the folder's newest items and their icons on a background thread. Called early (when the cursor nears a
@@ -98,9 +144,34 @@ namespace MacDock
                     catch { }
                     foreach (FanItem it in list) it.Icon = IconFor(it);
                     var ld = new Loaded { Stamp = stamp, List = list };
-                    lock (cache) cache[folder] = ld;
+                    Loaded toDispose = null;
+                    lock (cache)
+                    {
+                        Loaded prev;
+                        if (cache.TryGetValue(folder, out prev) && prev != null && prev != ld)
+                        {
+                            prev.Evicted = true;
+                            if (prev.Refs == 0) toDispose = prev;
+                        }
+                        cache[folder] = ld;
+                    }
+                    if (toDispose != null) DisposeLoaded(toDispose);
                     foreach (FanItem it in list.Where(x => !x.IsDir && IsImage(x.Path)).ToList())
-                    { try { it.Thumb = MakeThumb(it.Path); } catch { } }
+                    {
+                        try
+                        {
+                            Bitmap thumb = MakeThumb(it.Path);
+                            if (thumb == null) continue;
+                            bool drop = false;
+                            lock (cache)
+                            {
+                                if (ld.Evicted && ld.Refs == 0) drop = true;
+                                else it.Thumb = thumb;
+                            }
+                            if (drop) thumb.Dispose();
+                        }
+                        catch { }
+                    }
                     ld.ThumbsDone = true;
                 }
                 finally { lock (inflight) inflight.Remove(folder); }
@@ -126,7 +197,7 @@ namespace MacDock
             origin = new Point(anchorTopCenter.X - left, height);
 
             this.folder = folder;
-            Loaded hit = Cached(folder);
+            Loaded hit = AcquireCached(folder);
             if (hit != null) { cur = hit; items.AddRange(hit.List); Layout(); if (AppInfo.Slow(folder)) Prefetch(folder); }
             else { loading = true; Prefetch(folder); }
 
@@ -196,14 +267,17 @@ namespace MacDock
             Bitmap b = null;
             try { b = DockForm.LoadShellIcon(it.Path, 0, 0); } catch { }
             if (b != null && !ShellIcons.IsBlank(b)) return b;
-            Program.Log("FAN icon fallback: " + it.Path + (b == null ? " (null)" : " (blank)"));
-            try { Bitmap f = ShellIcons.Load(it.Path, 96); if (f != null && !ShellIcons.IsBlank(f)) return f; } catch { }
+            bool wasNull = b == null;
+            if (b != null) { b.Dispose(); b = null; }
+            Program.Log("FAN icon fallback: " + it.Path + (wasNull ? " (null)" : " (blank)"));
+            try { Bitmap f = ShellIcons.Load(it.Path, 96); if (f != null && !ShellIcons.IsBlank(f)) return f; if (f != null) f.Dispose(); } catch { }
             try
             {
                 // By type only (the file itself may be unreadable, offline or a broken shortcut): .zip, .exe, folder...
                 string key = it.IsDir ? "folder" : (Path.GetExtension(it.Path).Length > 0 ? Path.GetExtension(it.Path) : "file");
                 Bitmap g = DockForm.LoadShellIcon(key, 0x10 /*SHGFI_USEFILEATTRIBUTES*/, it.IsDir ? 0x10u : 0x80u);
                 if (g != null && !ShellIcons.IsBlank(g)) return g;
+                if (g != null) g.Dispose();
             }
             catch { }
             return ShellIcons.Generic(it.Name, 96);
@@ -460,9 +534,9 @@ namespace MacDock
             wasDown = down;
             if (!Pinned && (Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0) { Close(); return; }
 
-            if (loading) { Loaded ld = Cached(folder); if (ld != null) { cur = ld; arrived = ld.List; } }
+            if (loading) { Loaded ld = AcquireCached(folder); if (ld != null) { ReleaseLoaded(cur); cur = ld; arrived = ld.List; } }
             var got = arrived;
-            if (got != null) { Log("items arrived +" + ((clk.ElapsedTicks - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0.0") + "ms"); arrived = null; if (cur == null) cur = Cached(folder); items.AddRange(got); Layout(); PrepareLabels(); loading = false; born = DateTime.UtcNow; hover = -1; dirty = true; }
+            if (got != null) { Log("items arrived +" + ((clk.ElapsedTicks - t0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency).ToString("0.0") + "ms"); arrived = null; if (cur == null) cur = AcquireCached(folder); items.AddRange(got); Layout(); PrepareLabels(); loading = false; born = DateTime.UtcNow; hover = -1; dirty = true; }
             if (cur != null && !cur.ThumbsDone && (++thumbTick % 6) == 0) dirty = true; // thumbnails are still arriving
             if (dirty || Animating) Draw();
         }
@@ -614,11 +688,11 @@ namespace MacDock
             }
             if (surface == null) surface = new Surface(Width, Height);
             using (Graphics g = surface.Begin())
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Center, Trimming = StringTrimming.None, FormatFlags = StringFormatFlags.NoWrap })
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.InterpolationMode = Animating ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBicubic; // cheaper filtering while moving keeps every frame under the refresh interval
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Center, Trimming = StringTrimming.None, FormatFlags = StringFormatFlags.NoWrap };
                 if (style == "grid" && items.Count > 0)
                 {
                     double pp = Math.Max(0, Math.Min(1, Progress(0)));
@@ -684,11 +758,11 @@ namespace MacDock
                         if (pr > 0.5)
                         {
                             int la = (int)(255 * Math.Min(1, (pr - 0.5) / 0.5));
-                            var gf = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
                             var lr = new Rectangle(r.Left + r.Width / 2 - 48, r.Bottom + 3, 96, 20);
                             if (hot)
                                 using (GraphicsPath gp = Layered.RoundedRect(lr, 6))
                                 using (var hb = new SolidBrush(Color.FromArgb(la * 150 / 255, 10, 110, 230))) g.FillPath(hb, gp);
+                            using (var gf = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                             using (var tb = new SolidBrush(Color.FromArgb(la, 250, 250, 252)))
                                 g.DrawStringAA(it.Name, font, tb, lr, gf);
                         }
@@ -785,7 +859,8 @@ namespace MacDock
         {
             if (disposing)
             {
-                timer.Dispose(); if (surface != null) surface.Dispose(); FreeSprites(); if (gpu != null) { gpu.Release(); gpu = null; }
+                timer.Dispose(); if (surface != null) { surface.Dispose(); surface = null; } FreeSprites(); if (gpu != null) { gpu.Release(); gpu = null; }
+                ReleaseLoaded(cur); cur = null;
             }
             base.Dispose(disposing);
         }

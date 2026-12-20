@@ -204,7 +204,9 @@ impl Preview {
         let rows = (n + per_row - 1) / per_row;
         let w = per_row as f32 * TILE_W + (per_row as f32 - 1.0) * GAP + PAD * 2.0;
         let h = rows as f32 * cell_h + (rows as f32 - 1.0) * GAP + PAD * 2.0;
-        let x = (cx - w / 2.0).clamp(scr.left as f32 + 4.0, scr.right as f32 - w - 4.0);
+        let min_x = scr.left as f32 + 4.0;
+        let max_x = (scr.right as f32 - w - 4.0).max(min_x);
+        let x = (cx - w / 2.0).clamp(min_x, max_x);
         let y = (top - h - 8.0).max(scr.top as f32 + a.bar.height() as f32 + 4.0);
         self.pos = (x as i32, y as i32);
         self.size = (w as i32, h as i32);

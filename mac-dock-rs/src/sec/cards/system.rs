@@ -33,7 +33,11 @@ struct Volume {
 }
 impl Volume {
     fn fraction(&self) -> f32 {
-        if self.total == 0 { 0.0 } else { (self.total - self.free.min(self.total)) as f32 / self.total as f32 }
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.total.saturating_sub(self.free) as f32 / self.total as f32).clamp(0.0, 1.0)
+        }
     }
 }
 static VOLUMES: Mutex<(Vec<Volume>, Option<Instant>, bool)> = Mutex::new((Vec::new(), None, false));
@@ -256,7 +260,7 @@ impl Card for Storage {
             }
             return;
         }
-        let used = sys.total - sys.free;
+        let used = sys.total.saturating_sub(sys.free);
         let mut y = r.1 + 27.0 * s;
         if size == TileSize::Small {
             u.text(&size_text(sys.free), x, y, w, 30.0 * s, 22.0, true, 0, WHITE);
@@ -271,8 +275,13 @@ impl Card for Storage {
             u.g.fill_round(x, y, w, 12.0 * s, 4.0 * s, TRACK);
             if let Some(c) = cats {
                 let mut px = x;
+                let total_f64 = sys.total.max(1) as f64;
                 for i in 0..4 {
-                    let part = (w * (c[i].min(used) as f64 / sys.total as f64) as f32).min(x + w * sys.fraction() - px);
+                    let part = if sys.total == 0 {
+                        0.0
+                    } else {
+                        (w * (c[i].min(used) as f64 / total_f64) as f32).min(x + w * sys.fraction() - px)
+                    };
                     if part >= 1.0 {
                         u.g.fill_rect(px, y, part, 12.0 * s, CAT_COLORS[i]);
                         px += part;
@@ -375,10 +384,10 @@ fn cpu_percent() -> f32 {
         let (mut i, mut k, mut u) = Default::default();
         if windows::Win32::System::Threading::GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u)).is_ok() {
             let t = |f: windows::Win32::Foundation::FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
-            let (idle, total) = (t(i), t(k) + t(u));
+            let (idle, total) = (t(i), t(k).saturating_add(t(u)));
             let (di, dt) = (idle.saturating_sub(l.0), total.saturating_sub(l.1));
             if l.1 != 0 && dt > 0 {
-                l.2 = 100.0 * (1.0 - di as f32 / dt as f32);
+                l.2 = (100.0 * (1.0 - di as f32 / dt as f32)).clamp(0.0, 100.0);
             }
             l.0 = idle;
             l.1 = total;
@@ -432,8 +441,8 @@ fn net_totals() -> (u64, u64) {
         for r in rows {
             // hardware interface bit: skips filter drivers and virtual adapters that repeat the same bytes
             if r.InterfaceAndOperStatusFlags._bitfield & 1 != 0 && r.OperStatus.0 == 1 {
-                sum.0 += r.InOctets;
-                sum.1 += r.OutOctets;
+                sum.0 = sum.0.saturating_add(r.InOctets);
+                sum.1 = sum.1.saturating_add(r.OutOctets);
             }
         }
         FreeMibTable(t as *const _);
@@ -457,8 +466,10 @@ impl Card for Network {
             if dt.map_or(true, |d| d >= 0.9) {
                 let (i, o) = net_totals();
                 if let Some(d) = dt {
-                    l.2 = i.saturating_sub(l.0) as f64 / d;
-                    l.3 = o.saturating_sub(l.1) as f64 / d;
+                    if d > 0.0 {
+                        l.2 = i.saturating_sub(l.0) as f64 / d;
+                        l.3 = o.saturating_sub(l.1) as f64 / d;
+                    }
                 }
                 (l.0, l.1, l.4) = (i, o, Some(Instant::now()));
             }
@@ -576,16 +587,35 @@ fn file_description(path: &str) -> Option<String> {
         }
         let mut buf = vec![0u8; n as usize];
         GetFileVersionInfoW(pw(&p), None, n, buf.as_mut_ptr() as _).ok()?;
-        let query = |q: &str| -> Option<(*const u16, u32)> {
+        let base = buf.as_ptr() as usize;
+        let buf_len = buf.len();
+        let query = |q: &str| -> Option<(*const u8, usize, usize)> {
             let q = wide(q);
             let mut v: *mut core::ffi::c_void = std::ptr::null_mut();
             let mut len = 0u32;
-            (VerQueryValueW(buf.as_ptr() as _, PCWSTR(q.as_ptr()), &mut v, &mut len).as_bool() && len > 0).then_some((v as *const u16, len))
+            if !VerQueryValueW(buf.as_ptr() as _, PCWSTR(q.as_ptr()), &mut v, &mut len).as_bool() || v.is_null() || len == 0 {
+                return None;
+            }
+            let addr = v as usize;
+            if addr < base || addr > base.saturating_add(buf_len) {
+                return None;
+            }
+            let avail = buf_len - (addr - base);
+            Some((v as *const u8, len as usize, avail))
         };
-        let (t, _) = query("\\VarFileInfo\\Translation")?;
-        let (lang, page) = (*t, *t.add(1));
-        let (v, len) = query(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"))?;
-        Some(from_wide(std::slice::from_raw_parts(v, len as usize)))
+        let (t, t_bytes, t_avail) = query("\\VarFileInfo\\Translation")?;
+        if t_bytes < 4 || t_avail < 4 {
+            return None;
+        }
+        let lang = std::ptr::read_unaligned(t as *const u16);
+        let page = std::ptr::read_unaligned(t.add(2) as *const u16);
+        let (v, chars, v_avail) = query(&format!("\\StringFileInfo\\{lang:04x}{page:04x}\\FileDescription"))?;
+        let count = chars.min(v_avail / 2);
+        let mut w16 = Vec::with_capacity(count);
+        for i in 0..count {
+            w16.push(std::ptr::read_unaligned(v.add(i * 2) as *const u16));
+        }
+        Some(from_wide(&w16))
     }
 }
 

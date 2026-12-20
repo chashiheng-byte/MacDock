@@ -237,9 +237,19 @@ namespace MacDock
             public Hook(Pane pane) { this.pane = pane; }
             protected override void WndProc(ref Message m)
             {
-                base.WndProc(ref m);
-                if (m.Msg == 0x47) pane.Sync();          // WM_WINDOWPOSCHANGED
-                else if (m.Msg == 0x82) pane.Dispose();  // WM_NCDESTROY
+                bool baseCalled = false;
+                try
+                {
+                    base.WndProc(ref m);
+                    baseCalled = true;
+                    if (m.Msg == 0x47) pane.Sync();          // WM_WINDOWPOSCHANGED
+                    else if (m.Msg == 0x82) pane.Dispose();  // WM_NCDESTROY
+                }
+                catch (Exception ex)
+                {
+                    Program.Log("LiveBlur Hook.WndProc: " + ex);
+                    if (!baseCalled) { try { DefWndProc(ref m); } catch { } }
+                }
             }
         }
 
@@ -247,8 +257,16 @@ namespace MacDock
         {
             protected override void WndProc(ref Message m)
             {
-                if (m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } // WM_NCHITTEST: click-through
-                base.WndProc(ref m);
+                try
+                {
+                    if (m.Msg == 0x84) { m.Result = (IntPtr)(-1); return; } // WM_NCHITTEST: click-through
+                    base.WndProc(ref m);
+                }
+                catch (Exception ex)
+                {
+                    Program.Log("LiveBlur BlurWindow.WndProc: " + ex);
+                    try { DefWndProc(ref m); } catch { }
+                }
             }
         }
 
@@ -274,23 +292,39 @@ namespace MacDock
             public Pane(IntPtr host)
             {
                 this.host = host;
-                // popup; tool window, no-activate, no redirection bitmap, layered + transparent so clicks pass to what is below
-                window.CreateHandle(new CreateParams { Style = unchecked((int)0x80000000), ExStyle = 0x80 | 0x08000000 | 0x00200000 | 0x80000 | 0x20, Width = 1, Height = 1 });
-                int square = 1, on = 1;
-                DwmSetWindowAttribute(window.Handle, 33, ref square, 4); // no Windows corner rounding: the visuals are clipped
-                DwmSetWindowAttribute(window.Handle, 17, ref on, 4);     // DWMWA_USE_HOSTBACKDROPBRUSH
-                var c = (Compositor)compositor;
-                IntPtr raw;
-                int hr = ((ICompositorDesktopInterop)(object)c).CreateDesktopWindowTarget(window.Handle, false, out raw);
-                if (hr != 0) throw new COMException("CreateDesktopWindowTarget", hr);
-                var t = (CompositionTarget)Marshal.GetObjectForIUnknown(raw);
-                Marshal.Release(raw);
-                var r = c.CreateContainerVisual();
-                t.Root = r;
-                target = t; root = r;
-                hook = new Hook(this);
-                hook.AssignHandle(host);
-                if (hidden.Contains(host)) Cloak(true);
+                IntPtr raw = IntPtr.Zero;
+                CompositionTarget t = null;
+                ContainerVisual r = null;
+                Hook h = null;
+                try
+                {
+                    // popup; tool window, no-activate, no redirection bitmap, layered + transparent so clicks pass to what is below
+                    window.CreateHandle(new CreateParams { Style = unchecked((int)0x80000000), ExStyle = 0x80 | 0x08000000 | 0x00200000 | 0x80000 | 0x20, Width = 1, Height = 1 });
+                    int square = 1, on = 1;
+                    DwmSetWindowAttribute(window.Handle, 33, ref square, 4); // no Windows corner rounding: the visuals are clipped
+                    DwmSetWindowAttribute(window.Handle, 17, ref on, 4);     // DWMWA_USE_HOSTBACKDROPBRUSH
+                    var c = (Compositor)compositor;
+                    int hr = ((ICompositorDesktopInterop)(object)c).CreateDesktopWindowTarget(window.Handle, false, out raw);
+                    if (hr != 0) throw new COMException("CreateDesktopWindowTarget", hr);
+                    t = (CompositionTarget)Marshal.GetObjectForIUnknown(raw);
+                    Marshal.Release(raw);
+                    raw = IntPtr.Zero;
+                    r = c.CreateContainerVisual();
+                    t.Root = r;
+                    h = new Hook(this);
+                    h.AssignHandle(host);
+                    target = t; root = r; hook = h;
+                    if (hidden.Contains(host)) Cloak(true);
+                }
+                catch
+                {
+                    if (raw != IntPtr.Zero) { try { Marshal.Release(raw); } catch { } }
+                    if (h != null && h.Handle != IntPtr.Zero) { try { h.ReleaseHandle(); } catch { } }
+                    if (r != null) { try { ((IDisposable)r).Dispose(); } catch { } }
+                    if (t != null) { try { ((IDisposable)t).Dispose(); } catch { } }
+                    if (window.Handle != IntPtr.Zero) { try { window.DestroyHandle(); } catch { } }
+                    throw;
+                }
             }
 
             public void Cloak(bool on) { int v = on ? 1 : 0; DwmSetWindowAttribute(window.Handle, 13, ref v, 4); }
@@ -453,9 +487,14 @@ namespace MacDock
                 gone = true;
                 panes.Remove(host);
                 hidden.Remove(host);
-                hook.ReleaseHandle();
-                try { ((IDisposable)target).Dispose(); } catch { }
-                window.DestroyHandle();
+                if (hook != null && hook.Handle != IntPtr.Zero) { try { hook.ReleaseHandle(); } catch { } }
+                for (int i = 0; i < clips.Count; i++) { try { ((IDisposable)clips[i]).Dispose(); } catch { } }
+                clips.Clear();
+                for (int i = 0; i < visuals.Count; i++) { try { ((IDisposable)visuals[i]).Dispose(); } catch { } }
+                visuals.Clear();
+                if (root != null) { try { ((IDisposable)root).Dispose(); } catch { } }
+                if (target != null) { try { ((IDisposable)target).Dispose(); } catch { } }
+                if (window.Handle != IntPtr.Zero) { try { window.DestroyHandle(); } catch { } }
             }
         }
     }

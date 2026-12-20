@@ -60,7 +60,7 @@ pub struct Extras {
     pub last_bright: i32,
     pub mic_on: bool,
     pub cam_on: bool,
-    pub last_priv: Instant,
+    pub last_priv: Option<Instant>,
     pub dismissed: HashSet<i64>,
     pub swipe: Option<(i64, f32, f32)>, // note id, start x, current dx
     pub hover_act: Option<Act>,
@@ -70,7 +70,7 @@ pub struct Extras {
 
 impl Extras {
     pub fn new() -> Extras {
-        Extras { toast: Toast::default(), tab: 0, hits: vec![], pomo: 0, paused: false, pomo_end: Instant::now(), pomo_left: 0.0, pomo_total: 0.0, next_water: None, next_stand: None, last_slow: Instant::now(), caps_init: false, last_caps: false, last_num: false, vol_init: false, last_vol: 0.0, last_muted: false, bright_init: false, last_bright: -1, mic_on: false, cam_on: false, last_priv: Instant::now() - Duration::from_secs(10), dismissed: crate::notify::load_dismissed(), swipe: None, hover_act: None, was_down: false, left_since: None }
+        Extras { toast: Toast::default(), tab: 0, hits: vec![], pomo: 0, paused: false, pomo_end: Instant::now(), pomo_left: 0.0, pomo_total: 0.0, next_water: None, next_stand: None, last_slow: Instant::now(), caps_init: false, last_caps: false, last_num: false, vol_init: false, last_vol: 0.0, last_muted: false, bright_init: false, last_bright: -1, mic_on: false, cam_on: false, last_priv: None, dismissed: crate::notify::load_dismissed(), swipe: None, hover_act: None, was_down: false, left_since: None }
     }
 }
 
@@ -274,8 +274,8 @@ impl Island {
             }
         }
         // privacy dots (consent store + live audio sessions + camera monitor, scanned off-thread by privacy.rs)
-        if now.duration_since(self.x.last_priv).as_secs() >= 2 {
-            self.x.last_priv = now;
+        if self.x.last_priv.map(|t| now.duration_since(t).as_secs() >= 2).unwrap_or(true) {
+            self.x.last_priv = Some(now);
             let (m, c) = crate::privacy::mic_cam();
             if (m, c) != (self.x.mic_on, self.x.cam_on) && opt_b("island-privacy", true) {
                 self.x.mic_on = m;

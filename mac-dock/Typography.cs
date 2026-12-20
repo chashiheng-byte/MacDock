@@ -449,14 +449,16 @@ namespace MacDock
         public static void DrawTabular(Graphics g, string text, Font font, Brush brush, float x, float top, float height)
         {
             float cell = DigitWidth(g, font);
-            StringFormat format = Format();
-            foreach (char c in text)
+            using (StringFormat format = Format())
             {
-                string s = c.ToString();
-                float advance = char.IsDigit(c) ? cell : CharWidth(g, c, font);
-                float offset = char.IsDigit(c) ? (cell - CharWidth(g, c, font)) / 2f : 0; // center digits in their cell
-                if (c != ' ') g.DrawStringAA(s, font, brush, new RectangleF(x + offset, top, advance + 4, height), format);
-                x += advance;
+                foreach (char c in text)
+                {
+                    string s = c.ToString();
+                    float advance = char.IsDigit(c) ? cell : CharWidth(g, c, font);
+                    float offset = char.IsDigit(c) ? (cell - CharWidth(g, c, font)) / 2f : 0; // center digits in their cell
+                    if (c != ' ') g.DrawStringAA(s, font, brush, new RectangleF(x + offset, top, advance + 4, height), format);
+                    x += advance;
+                }
             }
         }
 

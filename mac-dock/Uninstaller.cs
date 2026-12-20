@@ -526,22 +526,43 @@ namespace MacDock
                 started = Process.Start(psi);
             }
 
-            // Many uninstallers hand over to a copy of themselves and exit at once, so follow the whole process tree.
-            var tree = new HashSet<int>();
-            if (started != null) tree.Add(started.Id);
-            var clock = Stopwatch.StartNew();
-            var idle = new Stopwatch();
-            while (clock.Elapsed.TotalMinutes < 30)
-            {
-                bool alive = Grow(tree) || (started != null && !HasExited(started));
-                if (!alive) { if (!idle.IsRunning) idle.Start(); } else idle.Reset();
-                if (!StillInstalled(p) && (!alive || clock.Elapsed.TotalSeconds > 5)) break;
-                if (idle.IsRunning && idle.Elapsed.TotalSeconds > 8) break;
-                Thread.Sleep(300);
-            }
             int exit = 0;
-            try { if (started != null && started.HasExited) exit = started.ExitCode; } catch { } // an elevated process may not tell
-            if (started != null) started.Dispose();
+            try
+            {
+                // Many uninstallers hand over to a copy of themselves and exit at once, so follow the whole process tree.
+                var tree = new HashSet<int>();
+                int startedPid = 0;
+                long startedCreate = 0;
+                if (started != null)
+                {
+                    try { startedPid = started.Id; } catch { }
+                    if (startedPid > 0)
+                    {
+                        tree.Add(startedPid);
+                        startedCreate = ProcessCreateTime(startedPid);
+                    }
+                }
+                var clock = Stopwatch.StartNew();
+                var idle = new Stopwatch();
+                while (clock.Elapsed.TotalMinutes < 30)
+                {
+                    bool treeAlive = Grow(tree);
+                    bool alive = treeAlive || (started != null && !HasExited(started, startedPid, startedCreate, treeAlive, ref exit));
+                    if (!alive) { if (!idle.IsRunning) idle.Start(); } else idle.Reset();
+                    if (!StillInstalled(p) && (!alive || clock.Elapsed.TotalSeconds > 5)) break;
+                    if (idle.IsRunning && idle.Elapsed.TotalSeconds > 8) break;
+                    Thread.Sleep(300);
+                }
+                if (started != null && exit == 0)
+                {
+                    int finalExit = 0;
+                    if (HasExited(started, startedPid, startedCreate, false, ref finalExit)) exit = finalExit;
+                }
+            }
+            finally
+            {
+                if (started != null) started.Dispose();
+            }
 
             if (!StillInstalled(p))
             {
@@ -555,7 +576,81 @@ namespace MacDock
             return Fail("The uninstaller closed, but " + p.Name + " is still installed (it may have been cancelled).");
         }
 
-        static bool HasExited(Process p) { try { return p.HasExited; } catch { return false; } }
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        const uint SYNCHRONIZE = 0x00100000;
+        const uint STILL_ACTIVE = 259;
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr h, out long create, out long exit, out long kernel, out long user);
+
+        static long ProcessCreateTime(int pid)
+        {
+            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h == IntPtr.Zero) return 0;
+            try
+            {
+                long c, e, k, u;
+                return GetProcessTimes(h, out c, out e, out k, out u) ? c : 0;
+            }
+            finally { CloseHandle(h); }
+        }
+
+        // Works across elevation boundaries (runas) without mistaking Access Denied for a live process.
+        static bool HasExited(Process p, int pid, long createTime, bool inSnapshot, ref int exitCode)
+        {
+            try
+            {
+                if (!p.HasExited) return false;
+                try { exitCode = p.ExitCode; } catch { }
+                return true;
+            }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (InvalidOperationException) { }
+
+            if (pid <= 0) return true;
+            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, false, pid);
+            bool canWait = h != IntPtr.Zero;
+            if (!canWait) h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+            if (h != IntPtr.Zero)
+            {
+                try
+                {
+                    if (createTime != 0)
+                    {
+                        long ct, et, kt, ut;
+                        if (GetProcessTimes(h, out ct, out et, out kt, out ut) && ct != createTime) return true;
+                    }
+                    uint code;
+                    if (canWait)
+                    {
+                        uint w = WaitForSingleObject(h, 0);
+                        if (w == 0)
+                        {
+                            if (GetExitCodeProcess(h, out code) && code != STILL_ACTIVE) exitCode = (int)code;
+                            return true;
+                        }
+                        if (w == 258) return false; // WAIT_TIMEOUT: still running
+                    }
+                    if (GetExitCodeProcess(h, out code))
+                    {
+                        if (code != STILL_ACTIVE) { exitCode = (int)code; return true; }
+                        return !inSnapshot;
+                    }
+                    return !inSnapshot;
+                }
+                finally { CloseHandle(h); }
+            }
+
+            int err = Marshal.GetLastWin32Error();
+            if (err == 87) return true; // ERROR_INVALID_PARAMETER: process no longer exists
+            try
+            {
+                using (Process probe = Process.GetProcessById(pid))
+                    return !inSnapshot;
+            }
+            catch (ArgumentException) { return true; }
+            catch { return !inSnapshot; }
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         struct PROCENTRY { public uint dwSize, cntUsage, th32ProcessID; public IntPtr heap; public uint module, cntThreads, th32ParentProcessID; public int pri; public uint flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string exe; }
@@ -678,6 +773,65 @@ namespace MacDock
             return n == "msiexec.exe" || t.IndexOf(@"\Windows\Installer\", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        static readonly HashSet<string> SharedOrGenericFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "microsoft", "google", "adobe", "commonfiles", "windows", "users", "programfiles", "programfilesx86", "programdata",
+            "appdata", "local", "locallow", "roaming", "programs", "desktop", "documents", "downloads", "pictures", "photos",
+            "music", "videos", "movies", "media", "onedrive", "dropbox", "googledrive", "icloud", "temp", "tmp", "cache", "logs",
+            "bin", "sbin", "lib", "src", "source", "sources", "code", "coding", "dev", "develop", "devlop", "development",
+            "project", "projects", "workspace", "workspaces", "repo", "repos", "git", "github", "gitlab", "backup", "backups",
+            "bak", "archive", "archives", "data", "work", "tools", "apps", "portable", "portableapps", "software", "games",
+            "shared", "public", "private", "personal", "common", "system", "system32", "syswow64", "drivers", "recovery",
+            "windowsapps", "nodemodules", "packages", "vendor", "dist", "build", "out", "output", "release", "debug", "artifacts"
+        };
+
+        static readonly HashSet<string> RootChildProtectedTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "project", "projects", "backup", "backups", "bak", "workspace", "workspaces", "source", "sources", "src",
+            "repo", "repos", "git", "github", "gitlab", "dev", "develop", "devlop", "development", "code", "coding",
+            "archive", "archives", "data", "work", "workflow", "workflows", "personal", "private", "documents", "downloads",
+            "desktop", "photos", "pictures", "videos", "music", "media", "software", "programs", "portable", "portableapps",
+            "tools", "apps", "games", "steam", "steamlibrary", "sync", "cloud", "onedrive", "dropbox", "drive",
+            "docker", "vm", "vms", "sdk", "sdks", "models", "datasets", "users", "windows", "programdata", "temp", "tmp"
+        };
+
+        static readonly HashSet<string> GenericAppTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "app", "apps", "bin", "run", "main", "start", "tool", "tools", "dev", "src", "test", "data", "work", "doc", "docs",
+            "file", "files", "setup", "install", "client", "server", "launcher", "portable", "program", "programs", "software",
+            "project", "projects", "backup", "backups", "temp", "tmp", "download", "downloads", "game", "games", "media",
+            "video", "music", "photo", "photos", "image", "images", "code", "repo", "repos", "workspace", "release", "debug",
+            "build", "dist", "out", "output", "bin64", "bin32", "win64", "win32", "x64", "x86", "pro", "new", "win", "all",
+            "one", "web", "net", "sys", "old", "bak", "log", "set", "get", "zip", "exe"
+        };
+
+        static readonly string[] FixedDriveTopFolders =
+        {
+            "Users", "Program Files", "Program Files (x86)", "ProgramData", "Windows", "Recovery", "PerfLogs",
+            "Tools", "Apps", "Portable", "PortableApps", "Software", "Programs", "Games", "Steam", "SteamLibrary",
+            "Data", "Work", "Workspace", "Workspaces", "Dev", "Develop", "Devlop", "Development", "Project", "Projects",
+            "Src", "Source", "Sources", "Code", "Coding", "Repo", "Repos", "Git", "GitHub", "GitLab",
+            "Backup", "Backups", "Archive", "Archives", "Documents", "Downloads", "Desktop", "Pictures", "Photos",
+            "Videos", "Music", "Media", "Temp", "Tmp", "OneDrive", "Dropbox", "GoogleDrive"
+        };
+
+        static readonly HashSet<string> ProjectDirMarkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".git", ".svn", ".hg", ".bzr", "node_modules", ".vs", ".idea", ".vscode"
+        };
+
+        static readonly HashSet<string> ProjectRootFileMarkers = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".git", ".gitignore", ".gitattributes", ".editorconfig", "cargo.toml", "go.mod", "pom.xml",
+            "build.gradle", "build.gradle.kts", "cmakelists.txt", "makefile", "pyproject.toml", "setup.py",
+            "composer.json", "gemfile", "dockerfile", "docker-compose.yml", "docker-compose.yaml", "tsconfig.json"
+        };
+
+        static readonly HashSet<string> ProjectRootExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".sln", ".csproj", ".vbproj", ".fsproj", ".vcxproj"
+        };
+
         // Folders shared by many programs or holding the user's own files.
         static List<string> BroadFolders()
         {
@@ -691,7 +845,17 @@ namespace MacDock
                 Path.Combine(profile, "AppData"), Path.Combine(profile, "AppData\\LocalLow"), Path.Combine(profile, "Downloads"), Path.Combine(profile, "OneDrive"),
                 Environment.GetEnvironmentVariable("PUBLIC"), Path.GetDirectoryName(profile),
                 SafeDirOf(System.Windows.Forms.Application.ExecutablePath) };
-            return l.Where(d => !string.IsNullOrEmpty(d)).Select(d => d.TrimEnd('\\')).ToList();
+            try
+            {
+                foreach (DriveInfo di in DriveInfo.GetDrives())
+                {
+                    if (di.DriveType != DriveType.Fixed) continue;
+                    string root = di.Name;
+                    foreach (string sub in FixedDriveTopFolders) l.Add(Path.Combine(root, sub));
+                }
+            }
+            catch { }
+            return l.Where(d => !string.IsNullOrEmpty(d)).Select(d => d.TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         // A folder that could belong to one program (used to match entries and to look for an uninstaller).
@@ -699,6 +863,117 @@ namespace MacDock
         {
             string d = dir.TrimEnd('\\');
             return d.Length > 3 && !Under(d + "\\x", Env(Environment.SpecialFolder.Windows)) && !BroadFolders().Any(b => Same(b, d));
+        }
+
+        static bool IsProtectedDriveRootChild(string dir)
+        {
+            string parent = Path.GetDirectoryName(dir);
+            if (string.IsNullOrEmpty(parent) || parent.Length > 3) return false;
+            string raw = Path.GetFileName(dir);
+            if (string.IsNullOrEmpty(raw)) return true;
+            if (SharedOrGenericFolders.Contains(Squash(raw))) return true;
+            foreach (Match m in Regex.Matches(raw, "[A-Za-z0-9]+"))
+            {
+                if (RootChildProtectedTokens.Contains(m.Value)) return true;
+            }
+            return false;
+        }
+
+        static bool HasDirectProjectSignature(string dir)
+        {
+            try
+            {
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    string name = Path.GetFileName(sub);
+                    if (ProjectDirMarkers.Contains(name)) return true;
+                }
+                foreach (string file in Directory.GetFiles(dir))
+                {
+                    string name = Path.GetFileName(file);
+                    if (ProjectRootFileMarkers.Contains(name) || string.Equals(name, "package.json", StringComparison.OrdinalIgnoreCase)) return true;
+                    string ext = Path.GetExtension(name);
+                    if (ProjectRootExtensions.Contains(ext)) return true;
+                }
+            }
+            catch { return true; }
+            return false;
+        }
+
+        // Inspects the folder and its descendants for reparse points (symlinks/junctions) and project/source markers.
+        static string InspectFolderSafety(string rootDir)
+        {
+            const int MaxDepth = 16;
+            const int MaxEntries = 20000;
+            if ((File.GetAttributes(rootDir) & FileAttributes.ReparsePoint) != 0) return "it is a link to another folder";
+
+            var stack = new Stack<KeyValuePair<string, int>>();
+            stack.Push(new KeyValuePair<string, int>(rootDir, 0));
+            int seen = 0;
+            int projectSubdirs = 0;
+            bool rootHasPackageJson = false;
+            bool rootHasSrcOrLock = false;
+
+            while (stack.Count > 0)
+            {
+                KeyValuePair<string, int> cur = stack.Pop();
+                string dir = cur.Key;
+                int depth = cur.Value;
+
+                string[] files;
+                string[] dirs;
+                try
+                {
+                    files = Directory.GetFiles(dir);
+                    dirs = Directory.GetDirectories(dir);
+                }
+                catch (UnauthorizedAccessException) { return "some subfolders could not be inspected safely"; }
+                catch (System.Security.SecurityException) { return "some subfolders could not be inspected safely"; }
+
+                foreach (string f in files)
+                {
+                    if (++seen > MaxEntries) return "it contains too many files to recycle safely";
+                    if ((File.GetAttributes(f) & FileAttributes.ReparsePoint) != 0) return "it contains a symbolic link or junction";
+                    if (depth == 0)
+                    {
+                        string fname = Path.GetFileName(f);
+                        string ext = Path.GetExtension(fname);
+                        if (ProjectRootFileMarkers.Contains(fname) || ProjectRootExtensions.Contains(ext))
+                            return "it looks like a source code or project folder";
+                        if (string.Equals(fname, "package.json", StringComparison.OrdinalIgnoreCase)) rootHasPackageJson = true;
+                        else if (string.Equals(fname, "package-lock.json", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(fname, "yarn.lock", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(fname, "pnpm-lock.yaml", StringComparison.OrdinalIgnoreCase)) rootHasSrcOrLock = true;
+                    }
+                    else if (depth <= 2)
+                    {
+                        string fname = Path.GetFileName(f);
+                        if (string.Equals(fname, ".git", StringComparison.OrdinalIgnoreCase))
+                            return "it looks like a source code or project folder";
+                    }
+                }
+
+                foreach (string sub in dirs)
+                {
+                    if (++seen > MaxEntries) return "it contains too many files to recycle safely";
+                    if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) return "it contains a symbolic link or junction";
+                    string dname = Path.GetFileName(sub);
+                    if (depth <= 2 && ProjectDirMarkers.Contains(dname))
+                        return "it looks like a source code or project folder";
+                    if (depth == 0)
+                    {
+                        if (string.Equals(dname, "src", StringComparison.OrdinalIgnoreCase)) rootHasSrcOrLock = true;
+                        if (HasDirectProjectSignature(sub) && ++projectSubdirs >= 2)
+                            return "it contains multiple project folders";
+                    }
+                    if (depth + 1 > MaxDepth) return "it is too deeply nested to verify safely";
+                    stack.Push(new KeyValuePair<string, int>(sub, depth + 1));
+                }
+
+                if (depth == 0 && rootHasPackageJson && rootHasSrcOrLock)
+                    return "it looks like a source code or project folder";
+            }
+            return null;
         }
 
         // Why this folder must not be recycled, or null when it may be.
@@ -713,8 +988,10 @@ namespace MacDock
                 if (BroadFolders().Any(b => Under(b, d))) return "it contains system or personal folders";
                 if (d.IndexOf(@"\WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0) return "it is a Store app folder";
                 string leaf = Squash(Path.GetFileName(d));
-                if (new[] { "microsoft", "google", "adobe", "commonfiles", "windows" }.Contains(leaf)) return "it is shared by several programs";
-                if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) != 0) return "it is a link to another folder";
+                if (SharedOrGenericFolders.Contains(leaf)) return "it is shared by several programs";
+                if (IsProtectedDriveRootChild(d)) return "it is a top-level user, data, or project folder";
+                string safety = InspectFolderSafety(d);
+                if (safety != null) return safety;
                 string parent = Path.GetDirectoryName(d);
                 var programFiles = new[] { Env(Environment.SpecialFolder.ProgramFiles), Env(Environment.SpecialFolder.ProgramFilesX86), Environment.GetEnvironmentVariable("ProgramW6432") };
                 if (programFiles.Any(f => Under(d, f)) && !programFiles.Any(f => Same(f, parent))) return "it is part of a larger program folder";
@@ -728,14 +1005,44 @@ namespace MacDock
             catch (Exception ex) { return ex.Message; }
         }
 
+        static bool StartsWithBoundary(string text, string prefix)
+        {
+            if (text.Length <= prefix.Length || !text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return false;
+            char next = text[prefix.Length];
+            return next == ' ' || next == '-' || next == '_' || next == '.' || next == '(' || next == '[';
+        }
+
         // The folder is named after the app or its program, so it is not just a place the program was dropped into.
         static bool FolderBelongsTo(string dir, string name, string target)
         {
-            string leaf = Squash(Path.GetFileName(dir));
-            return new[] { Squash(name), Squash(Path.GetFileNameWithoutExtension(target)) }.Any(n => n.Length >= 3 && leaf.StartsWith(n));
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(target)) return false;
+            string fullDir;
+            string fullTarget;
+            try { fullDir = Path.GetFullPath(dir).TrimEnd('\\'); fullTarget = Path.GetFullPath(target); }
+            catch { return false; }
+            if (!Same(SafeDirOf(fullTarget), fullDir) && !Under(fullTarget, fullDir)) return false;
+
+            string rawLeaf = (Path.GetFileName(fullDir) ?? "").Trim();
+            string leafSquashed = Squash(rawLeaf);
+            string leafPlain = PlainName(rawLeaf);
+            if (rawLeaf.Length == 0 || leafSquashed.Length < 3 || SharedOrGenericFolders.Contains(leafSquashed)) return false;
+
+            string[] candidates = new[] { name, Path.GetFileNameWithoutExtension(fullTarget) };
+            foreach (string rawCand in candidates)
+            {
+                string cand = (rawCand ?? "").Trim();
+                string sq = Squash(cand);
+                if (cand.Length < 3 || sq.Length < 3 || GenericAppTokens.Contains(sq)) continue;
+                if (string.Equals(rawLeaf, cand, StringComparison.OrdinalIgnoreCase)) return true;
+                if (leafSquashed == sq) return true;
+                string candPlain = PlainName(cand);
+                if (candPlain.Length >= 3 && !GenericAppTokens.Contains(candPlain) && leafPlain == candPlain) return true;
+                if (StartsWithBoundary(rawLeaf, cand)) return true;
+            }
+            return false;
         }
 
-        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder name, ref int size);
 
         public static string RunningFrom(string dir)

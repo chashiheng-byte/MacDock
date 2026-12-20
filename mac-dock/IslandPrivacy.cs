@@ -116,20 +116,23 @@ namespace MacDock
         // Coloured badge, "App" and what it is using: orange mic, green camera, purple screen (as in macOS).
         float DrawPrivacyRows(Graphics g, RectangleF pill, float top, GlanceData d, Brush white, Brush gray, int alpha)
         {
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            int n = Math.Min(PrivacyMaxRows, d.Uses.Count);
-            for (int i = 0; i < n; i++)
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+            using (var fmtFar = new StringFormat(fmt) { Alignment = StringAlignment.Far })
             {
-                CapUse u = d.Uses[i];
-                float y = top + i * PrivacyRowH, cy = y + PrivacyRowH / 2f, r = 8.5f * Ds, cx = pill.Left + 28 * Ds;
-                Color c = u.Kind == 0 ? Color.FromArgb(255, 159, 10) : u.Kind == 1 ? Color.FromArgb(48, 209, 88) : Color.FromArgb(175, 82, 222);
-                using (var br = new SolidBrush(A(c, alpha))) g.FillEllipse(br, cx - r, cy - r, r * 2, r * 2);
-                IslandSharp.Cc(g, u.Kind == 0 ? "mic.fill" : u.Kind == 1 ? "video.fill" : "project", cx, cy, 0.5f * Ds, A(Color.White, alpha));
-                string what = u.Kind == 0 ? "Microphone" : u.Kind == 1 ? "Camera" : "Screen capture";
-                if (n == PrivacyMaxRows && i == n - 1 && d.Uses.Count > n) what += "  +" + (d.Uses.Count - n) + " more";
-                float tx = cx + r + 8 * Ds;
-                g.DrawStringAA(u.App, Typography.FontFor(nameFont, u.App), white, new RectangleF(tx, y, pill.Right - 150 * Ds - tx, PrivacyRowH), fmt);
-                g.DrawStringAA(what, nameFont, gray, new RectangleF(pill.Right - 168 * Ds, y, 150 * Ds, PrivacyRowH), new StringFormat(fmt) { Alignment = StringAlignment.Far });
+                int n = Math.Min(PrivacyMaxRows, d.Uses.Count);
+                for (int i = 0; i < n; i++)
+                {
+                    CapUse u = d.Uses[i];
+                    float y = top + i * PrivacyRowH, cy = y + PrivacyRowH / 2f, r = 8.5f * Ds, cx = pill.Left + 28 * Ds;
+                    Color c = u.Kind == 0 ? Color.FromArgb(255, 159, 10) : u.Kind == 1 ? Color.FromArgb(48, 209, 88) : Color.FromArgb(175, 82, 222);
+                    using (var br = new SolidBrush(A(c, alpha))) g.FillEllipse(br, cx - r, cy - r, r * 2, r * 2);
+                    IslandSharp.Cc(g, u.Kind == 0 ? "mic.fill" : u.Kind == 1 ? "video.fill" : "project", cx, cy, 0.5f * Ds, A(Color.White, alpha));
+                    string what = u.Kind == 0 ? "Microphone" : u.Kind == 1 ? "Camera" : "Screen capture";
+                    if (n == PrivacyMaxRows && i == n - 1 && d.Uses.Count > n) what += "  +" + (d.Uses.Count - n) + " more";
+                    float tx = cx + r + 8 * Ds;
+                    g.DrawStringAA(u.App, Typography.FontFor(nameFont, u.App), white, new RectangleF(tx, y, pill.Right - 150 * Ds - tx, PrivacyRowH), fmt);
+                    g.DrawStringAA(what, nameFont, gray, new RectangleF(pill.Right - 168 * Ds, y, 150 * Ds, PrivacyRowH), fmtFar);
+                }
             }
             return PrivacyRowsHeight(d);
         }

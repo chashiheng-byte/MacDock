@@ -144,49 +144,51 @@ namespace MacDock
         {
             Graphics g = c.G;
             float s = c.Scale;
-            var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
-            r = new RectangleF(r.Left, r.Top + 6 * s, r.Width, r.Height); // title, tiles and labels centred in the card
-            CardHeader(c, new RectangleF(r.Left, r.Top - 2 * s, r.Width, r.Height), "battery", "Shortcuts", SysGreen);
-            bool large = IslandCfg.TileScale > 1; // less side room: the labels need it
-            float edge = large ? 4 : 18, d = 34 * s, slot = (r.Width - 2 * edge) / 3f, top = r.Top + 29 * s;
-            Color[] tint = { SysGreen, SysOrange, lvYellow };
-            for (int i = 0; i < 3; i++)
+            using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
             {
-                bool usable = i == LvSaver || lvCharge != ChargeMode.Unknown;
-                float cx = r.Left + edge + slot * (i + 0.5f);
-                var o = new RectangleF(cx - d / 2f, top, d, d);
-                float k = (float)Math.Max(0, Math.Min(1, lvAnim[i].Value));
-                bool down = !PressFx.On && usable && Control.MouseButtons == MouseButtons.Left && o.Contains(c.Cursor);
-                lvPressTo[i] = down ? 1f : 0f;
-                float pk = (float)Math.Max(0, Math.Min(1, lvPress[i].Value));
-                float sc = 1f - 0.06f * pk;
-                Color off = Color.FromArgb(46, 255, 255, 255), on = tint[i];
-                Color fill = Color.FromArgb((int)(off.A + (255 - off.A) * k), (int)(off.R + (on.R - off.R) * k), (int)(off.G + (on.G - off.G) * k), (int)(off.B + (on.B - off.B) * k));
-                GraphicsState st = g.Save();
-                g.TranslateTransform(cx, top + d / 2f);
-                g.ScaleTransform(sc, sc);
-                g.TranslateTransform(-cx, -(top + d / 2f));
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var path = Layered.RoundedRect(o, 10 * s))
+                r = new RectangleF(r.Left, r.Top + 6 * s, r.Width, r.Height); // title, tiles and labels centred in the card
+                CardHeader(c, new RectangleF(r.Left, r.Top - 2 * s, r.Width, r.Height), "battery", "Shortcuts", SysGreen);
+                bool large = IslandCfg.TileScale > 1; // less side room: the labels need it
+                float edge = large ? 4 : 18, d = 34 * s, slot = (r.Width - 2 * edge) / 3f, top = r.Top + 29 * s;
+                Color[] tint = { SysGreen, SysOrange, lvYellow };
+                for (int i = 0; i < 3; i++)
                 {
-                    using (var b = new SolidBrush(c.Fade(fill))) g.FillPath(b, path);
-                    if (!PressFx.On && usable && o.Contains(c.Cursor)) using (var b = new SolidBrush(c.Fade(Color.FromArgb(22, 255, 255, 255)))) g.FillPath(b, path);
-                    if (pk > 0.01f) using (var b = new SolidBrush(c.Fade(Color.FromArgb((int)(40 * pk), 0, 0, 0)))) g.FillPath(b, path);
+                    bool usable = i == LvSaver || lvCharge != ChargeMode.Unknown;
+                    float cx = r.Left + edge + slot * (i + 0.5f);
+                    var o = new RectangleF(cx - d / 2f, top, d, d);
+                    float k = (float)Math.Max(0, Math.Min(1, lvAnim[i].Value));
+                    bool down = !PressFx.On && usable && Control.MouseButtons == MouseButtons.Left && o.Contains(c.Cursor);
+                    lvPressTo[i] = down ? 1f : 0f;
+                    float pk = (float)Math.Max(0, Math.Min(1, lvPress[i].Value));
+                    float sc = 1f - 0.06f * pk;
+                    Color off = Color.FromArgb(46, 255, 255, 255), on = tint[i];
+                    Color fill = Color.FromArgb((int)(off.A + (255 - off.A) * k), (int)(off.R + (on.R - off.R) * k), (int)(off.G + (on.G - off.G) * k), (int)(off.B + (on.B - off.B) * k));
+                    GraphicsState st = g.Save();
+                    g.TranslateTransform(cx, top + d / 2f);
+                    g.ScaleTransform(sc, sc);
+                    g.TranslateTransform(-cx, -(top + d / 2f));
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var path = Layered.RoundedRect(o, 10 * s))
+                    {
+                        using (var b = new SolidBrush(c.Fade(fill))) g.FillPath(b, path);
+                        if (!PressFx.On && usable && o.Contains(c.Cursor)) using (var b = new SolidBrush(c.Fade(Color.FromArgb(22, 255, 255, 255)))) g.FillPath(b, path);
+                        if (pk > 0.01f) using (var b = new SolidBrush(c.Fade(Color.FromArgb((int)(40 * pk), 0, 0, 0)))) g.FillPath(b, path);
+                    }
+                    // white glyph; dark on the yellow tile; it pops a little while the state changes
+                    float pop = 1f + 0.15f * (float)Math.Sin(Math.PI * k);
+                    Color dark = i == LvSaver ? Color.FromArgb(40, 40, 40) : Color.White;
+                    Color ink = Color.FromArgb(usable ? 255 : 80, (int)(255 + (dark.R - 255) * k), (int)(255 + (dark.G - 255) * k), (int)(255 + (dark.B - 255) * k));
+                    if (i == LvSaver) IslandSharp.Cc(g, "saver", cx, top + d / 2f, d / 40f * pop, c.Fade(ink));
+                    else LenovoGlyph(g, lvGlyph[i], cx, top + d / 2f, d / 40f * pop, c.Fade(ink));
+                    g.Restore(st);
+                    g.DrawStringAA(lvLabel[i], nameFont, usable ? (k > 0.5f ? c.White : c.Gray) : c.Gray, new RectangleF(cx - slot / 2f, o.Bottom + 7 * s, slot, 16 * s), center);
+                    int index = i;
+                    if (usable) c.AddHit(Rectangle.Round(new RectangleF(cx - slot / 2f, o.Top, slot, d + 23 * s)), () => LenovoClick(index));
                 }
-                // white glyph; dark on the yellow tile; it pops a little while the state changes
-                float pop = 1f + 0.15f * (float)Math.Sin(Math.PI * k);
-                Color dark = i == LvSaver ? Color.FromArgb(40, 40, 40) : Color.White;
-                Color ink = Color.FromArgb(usable ? 255 : 80, (int)(255 + (dark.R - 255) * k), (int)(255 + (dark.G - 255) * k), (int)(255 + (dark.B - 255) * k));
-                if (i == LvSaver) IslandSharp.Cc(g, "saver", cx, top + d / 2f, d / 40f * pop, c.Fade(ink));
-                else LenovoGlyph(g, lvGlyph[i], cx, top + d / 2f, d / 40f * pop, c.Fade(ink));
-                g.Restore(st);
-                g.DrawStringAA(lvLabel[i], nameFont, usable ? (k > 0.5f ? c.White : c.Gray) : c.Gray, new RectangleF(cx - slot / 2f, o.Bottom + 7 * s, slot, 16 * s), center);
-                int index = i;
-                if (usable) c.AddHit(Rectangle.Round(new RectangleF(cx - slot / 2f, o.Top, slot, d + 23 * s)), () => LenovoClick(index));
+                string note = DateTime.Now < lvNoteUntil && lvNote != null ? lvNote
+                    : !lenovoDetected ? (Lenovo.IsLenovoPc ? "Lenovo power driver not available" : "Charge modes need a Lenovo PC") : null;
+                if (note != null) g.DrawStringAA(note, nameFont, c.Gray, new RectangleF(r.Left + 10, top + d + 22 * s, r.Width - 20, 14 * s), center);
             }
-            string note = DateTime.Now < lvNoteUntil && lvNote != null ? lvNote
-                : !lenovoDetected ? (Lenovo.IsLenovoPc ? "Lenovo power driver not available" : "Charge modes need a Lenovo PC") : null;
-            if (note != null) g.DrawStringAA(note, nameFont, c.Gray, new RectangleF(r.Left + 10, top + d + 22 * s, r.Width - 20, 14 * s), center);
         }
 
         static void LenovoGlyph(Graphics g, string name, float cx, float cy, float scale, Color color)

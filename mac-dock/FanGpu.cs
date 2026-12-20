@@ -70,6 +70,7 @@ namespace MacDock
         CompositionTarget target;
         public ContainerVisual Root;
         readonly List<IDisposable> owned = new List<IDisposable>();
+        readonly Dictionary<CompositionSurfaceBrush, IDisposable> brushSurfaces = new Dictionary<CompositionSurfaceBrush, IDisposable>();
         public Compositor Compositor { get { return compositor; } }
 
         public static bool Wanted { get { return !broken && SetCfg.GetBool("gpu-render", true); } }
@@ -193,7 +194,42 @@ namespace MacDock
             CompositionSurfaceBrush brush = compositor.CreateSurfaceBrush(surface);
             brush.Stretch = CompositionStretch.Fill;
             owned.Add(brush);
+            brushSurfaces[brush] = (IDisposable)surface;
             return brush;
+        }
+
+        public void Track(IDisposable item)
+        {
+            if (item != null) owned.Add(item);
+        }
+
+        public void FreeBrush(CompositionSurfaceBrush brush)
+        {
+            if (brush == null) return;
+            IDisposable surf;
+            if (brushSurfaces.TryGetValue(brush, out surf))
+            {
+                brushSurfaces.Remove(brush);
+                owned.Remove(brush);
+                try { brush.Dispose(); } catch { }
+                if (surf != null)
+                {
+                    owned.Remove(surf);
+                    try { surf.Dispose(); } catch { }
+                }
+            }
+        }
+
+        // Frees all scene visuals, brushes and uploaded GPU surfaces while keeping the composition target alive for rebuilds.
+        public void Clear()
+        {
+            if (Root != null) Root.Children.RemoveAll();
+            brushSurfaces.Clear();
+            for (int i = owned.Count - 1; i >= 0; i--)
+            {
+                try { owned[i].Dispose(); } catch { }
+            }
+            owned.Clear();
         }
 
         // Hides the window, frees the pictures and puts the window back for the next fan.
@@ -203,14 +239,13 @@ namespace MacDock
             {
                 Cloak(true);
                 SetWindowPos(window.Handle, IntPtr.Zero, -32000, -32000, 16, 16, 0x0010 | 0x0004 | 0x0080);
-                Root.Children.RemoveAll();
-                Root.Opacity = 1;
-                for (int i = owned.Count - 1; i >= 0; i--) owned[i].Dispose();
-                owned.Clear();
+                Clear();
+                if (Root != null) Root.Opacity = 1;
                 if (spare.Count < 1) spare.Push(this);
                 else
                 {
                     try { if (target != null) ((IDisposable)target).Dispose(); } catch { }
+                    try { if (Root != null) Root.Dispose(); } catch { }
                     target = null; Root = null;
                     if (window.Handle != IntPtr.Zero) window.DestroyHandle();
                 }
@@ -301,6 +336,7 @@ namespace MacDock
         SpriteVisual Sprite2D(ContainerVisual parent, CompositionBrush brush, float w, float h)
         {
             SpriteVisual v = gpu.Compositor.CreateSpriteVisual();
+            gpu.Track(v);
             v.Brush = brush; v.Size = new Vector2(w, h); v.BorderMode = CompositionBorderMode.Soft; v.Opacity = 0;
             parent.Children.InsertAtTop(v);
             return v;
@@ -325,6 +361,7 @@ namespace MacDock
             Bitmap img = it.Thumb ?? it.Icon;
             n.Shown = img; n.IsThumb = it.Thumb != null;
             if (img == null) return;
+            CompositionSurfaceBrush oldRest = n.Rest, oldBig = n.Big;
             if (!n.IsThumb) img = IconGlass.Of(img);
             float w = IconSize, h = IconSize;
             if (n.IsThumb)
@@ -362,10 +399,12 @@ namespace MacDock
             }
             if (n.Icon == null)
             {
-                n.Icon = gpu.Compositor.CreateSpriteVisual(); n.Icon.BorderMode = CompositionBorderMode.Soft; n.Icon.Opacity = 0;
+                n.Icon = gpu.Compositor.CreateSpriteVisual(); gpu.Track(n.Icon); n.Icon.BorderMode = CompositionBorderMode.Soft; n.Icon.Opacity = 0;
                 n.Group.Children.InsertAtBottom(n.Icon);
             }
             n.Icon.Brush = n.Hover.Now > 0.001 ? n.Big : n.Rest;
+            if (oldRest != null && oldRest != n.Rest && oldRest != n.Big) gpu.FreeBrush(oldRest);
+            if (oldBig != null && oldBig != oldRest && oldBig != n.Rest && oldBig != n.Big) gpu.FreeBrush(oldBig);
             n.Icon.Size = new Vector2(w, h);
             n.Icon.CenterPoint = new Vector3(n.Half, 0);
             n.Icon.RotationAngleInDegrees = (float)(style == "fan" ? items[nodes.IndexOf(n)].Angle * 0.6 : 0);
@@ -440,8 +479,8 @@ namespace MacDock
         // Everything on screen as visuals, uploaded once, with the opening (or close) curve started.
         void BuildScene()
         {
-            gpu.Root.Children.RemoveAll();
-            nodes.Clear(); panelNode = moreNode = moreTip = emptyNode = null; gpuHover = -1; gpuMoreHot = false; moreEase = new Ease();
+            gpu.Clear();
+            nodes.Clear(); panelNode = moreNode = moreTip = emptyNode = null; moreRest = moreBig = null; gpuHover = -1; gpuMoreHot = false; moreEase = new Ease();
             ContainerVisual root = gpu.Root;
             if (style == "grid" && items.Count > 0)
             {
@@ -455,7 +494,7 @@ namespace MacDock
                     }
                 }), panel.Width + 2, panel.Height + 2);
             }
-            for (int i = 0; i < items.Count; i++) nodes.Add(new Node { Group = gpu.Compositor.CreateContainerVisual() });
+            for (int i = 0; i < items.Count; i++) { ContainerVisual grp = gpu.Compositor.CreateContainerVisual(); gpu.Track(grp); nodes.Add(new Node { Group = grp }); }
             for (int i = items.Count - 1; i >= 0; i--) root.Children.InsertAtTop(nodes[i].Group); // near ones overlap far ones
             for (int i = 0; i < items.Count; i++)
             {

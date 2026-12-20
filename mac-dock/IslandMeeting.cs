@@ -262,8 +262,12 @@ namespace MacDock
             TimeSpan t = DateTime.Now - MeetingWatch.Since;
             string clock = (int)t.TotalMinutes + ":" + t.Seconds.ToString("00");
             string devices = m.MicMuted ? "Mic muted" : m.Mic && m.Cam ? "Mic and camera on" : m.Cam ? "Camera on" : "Mic on";
-            g.DrawStringAA(m.App + "  " + clock, boldFont, white, new RectangleF(pill.Left + 24, top, 200 * Ds, h / 2f + 3), new StringFormat(fmt) { LineAlignment = StringAlignment.Far });
-            g.DrawStringAA(devices, nameFont, gray, new RectangleF(pill.Left + 24, top + h / 2f + 3, 200 * Ds, h / 2f - 3), new StringFormat(fmt) { LineAlignment = StringAlignment.Near });
+            using (var fmtTop = new StringFormat(fmt) { LineAlignment = StringAlignment.Far })
+            using (var fmtBot = new StringFormat(fmt) { LineAlignment = StringAlignment.Near })
+            {
+                g.DrawStringAA(m.App + "  " + clock, boldFont, white, new RectangleF(pill.Left + 24, top, 200 * Ds, h / 2f + 3), fmtTop);
+                g.DrawStringAA(devices, nameFont, gray, new RectangleF(pill.Left + 24, top + h / 2f + 3, 200 * Ds, h / 2f - 3), fmtBot);
+            }
 
             float step = 36 * Ds, x = pill.Right - 18 - 15 * Ds;
             Color neutral = Color.FromArgb(70, 255, 255, 255), red = Color.FromArgb(255, 69, 58);

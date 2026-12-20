@@ -74,6 +74,7 @@ namespace MacDock
         readonly Font pillFont = Typography.Text(26f);
         readonly System.Windows.Forms.Timer caretTimer = new System.Windows.Forms.Timer();
         bool caretOn = true;
+        static readonly System.Diagnostics.Stopwatch mono = System.Diagnostics.Stopwatch.StartNew();
         IntPtr previousForeground; bool hold; long spareBorn; static MissionControl spare; static System.Windows.Forms.Timer spareTimer;
 
         readonly List<Card> cards = new List<Card>();
@@ -150,7 +151,7 @@ namespace MacDock
 
             long tt = System.Diagnostics.Stopwatch.GetTimestamp();
             MissionControl sp = spare; spare = null;
-            if (sp != null && (sp.IsDisposed || Environment.TickCount - sp.spareBorn > 300000 || sp.Bounds != DockForm.DockScreen.Bounds || sp.styleAtBirth != StyleName)) { try { sp.Close(); } catch { } sp = null; }
+            if (sp != null && (sp.IsDisposed || mono.ElapsedMilliseconds - sp.spareBorn > 300000 || sp.Bounds != DockForm.DockScreen.Bounds || sp.styleAtBirth != StyleName)) { try { sp.Close(); } catch { } sp = null; }
             if (sp != null) { current = sp; sp.WakeFromSpare(tt); }
             else current = new MissionControl(Page.Apps);
             PopAnim.Touch(); current.tTrig = tt; current.perf = PanelPerf.Begin("search open"); current.Show(); long q1 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -263,7 +264,7 @@ namespace MacDock
             timer.Interval = 16;
             timer.Tick += (s, e) => { if (!hold) Step(); };
             clock.Reset();
-            if (prewarm) { spareBorn = Environment.TickCount; swB.Restart(); var hh = Handle; Program.Slow("MC Handle", swB); dirty = false; prewarmCtor = false; if (pendingLoader != null) { pendingLoader.Start(); pendingLoader = null; } } else timer.Start(); // prewarm: create the window and render it once, hidden
+            if (prewarm) { spareBorn = mono.ElapsedMilliseconds; swB.Restart(); var hh = Handle; Program.Slow("MC Handle", swB); dirty = false; prewarmCtor = false; if (pendingLoader != null) { pendingLoader.Start(); pendingLoader = null; } } else timer.Start(); // prewarm: create the window and render it once, hidden
         }
 
         // Preload app icons in the background without keeping a hidden full-screen layered surface resident.
@@ -281,7 +282,7 @@ namespace MacDock
         void WakeFromSpare(long tt)
         {
             previousForeground = Win32.GetForegroundWindow();
-            if (!LiveBlur.On) try { Bitmap shot = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb); using (Graphics sg = Graphics.FromImage(shot)) sg.CopyFromScreen(Bounds.Location, Point.Empty, Bounds.Size); pendingShot = shot; } catch { }
+            if (!LiveBlur.On) try { Bitmap shot = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb); using (Graphics sg = Graphics.FromImage(shot)) sg.CopyFromScreen(Bounds.Location, Point.Empty, Bounds.Size); lock (blurGate) { if (pendingShot != null) pendingShot.Dispose(); pendingShot = shot; } } catch { }
             tShot = tTiles = tLay = tBuilt = System.Diagnostics.Stopwatch.GetTimestamp();
             hold = false; closing = false; suppressRestore = false; prog = 0; fadeGoal = 1; tTrig = tt; caretOn = true; // a stray BeginClose on the hidden spare must not leave the opened page stuck "closing" (no partial redraw, Toggle ignored)
             clock.Reset(); caretTimer.Start(); timer.Start();
@@ -327,19 +328,28 @@ namespace MacDock
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
-            disposedFlag = true;
+            lock (blurGate)
+            {
+                disposedFlag = true;
+                if (pendingShot != null) { pendingShot.Dispose(); pendingShot = null; }
+                if (blurDone != null) { blurDone.Dispose(); blurDone = null; }
+                if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
+            }
             timer.Stop(); caretTimer.Stop();
             vsync.Dispose();
             base.OnFormClosed(e);
 
-            foreach (Card c in cards) if (c.Thumb != null) c.Thumb.Dispose();
+            foreach (Card c in cards) if (c.Thumb != null) { c.Thumb.Dispose(); c.Thumb = null; }
             foreach (Bitmap b in exeIcons.Values) b.Dispose();
+            exeIcons.Clear();
+            DisposeTiles(fileTiles);
+            fileTiles.Clear();
             if (surface != null) { surface.Dispose(); surface = null; }
             if (trFrom != null) { trFrom.Dispose(); trTo.Dispose(); trFrom = trTo = null; }
             if (keptGrid != null) { keptGrid.Dispose(); keptGrid = null; }
             if (chipPatch != null) { chipPatch.Dispose(); chipPatch = null; }
+            if (deskBlur != null) { deskBlur.Dispose(); deskBlur = null; }
             if (glassComp != null) { glassComp.Dispose(); glassComp = null; }
-            if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
             // Preserve the default All Apps grid bitmap across open/close cycles so subsequent Launchpad opens take < 15 ms.
             if (gridCache != null)
             {
@@ -908,6 +918,7 @@ namespace MacDock
                     BeginInvoke(new Action(() =>
                     {
                         if (disposedFlag) { thumb.Dispose(); return; }
+                        if (card.Thumb != null && !ReferenceEquals(card.Thumb, thumb)) card.Thumb.Dispose();
                         card.Thumb = thumb;
                         dirty = true;
                     }));
@@ -1017,13 +1028,63 @@ namespace MacDock
 
             if (pendingShot != null && !closing)
             {
-                Bitmap shot2 = pendingShot; pendingShot = null;
-                Rectangle? rgn = null; if (page == Page.Apps) { Rectangle pr0 = PanelRect; rgn = Rectangle.Union(Rectangle.Inflate(pr0, 24, 24), new Rectangle(pr0.Left, Math.Max(0, pr0.Top - 220), pr0.Width, 230)); }
-                blurTask = System.Threading.Tasks.Task.Run(() => { try { Bitmap bl = GlassPanel.BlurBitmap(shot2, 20, rgn); glassPre = ComposeGlass(bl, rgn); return bl; } finally { shot2.Dispose(); } });
+                Bitmap shot2;
+                lock (blurGate) { shot2 = pendingShot; pendingShot = null; }
+                if (shot2 != null)
+                {
+                    Rectangle? rgn = null; if (page == Page.Apps) { Rectangle pr0 = PanelRect; rgn = Rectangle.Union(Rectangle.Inflate(pr0, 24, 24), new Rectangle(pr0.Left, Math.Max(0, pr0.Top - 220), pr0.Width, 230)); }
+                    blurTask = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        Bitmap bl = null, gp = null;
+                        try
+                        {
+                            bl = GlassPanel.BlurBitmap(shot2, 20, rgn);
+                            gp = ComposeGlass(bl, rgn);
+                            lock (blurGate)
+                            {
+                                if (disposedFlag)
+                                {
+                                    if (gp != null) gp.Dispose();
+                                    if (bl != null) bl.Dispose();
+                                    return (Bitmap)null;
+                                }
+                                if (glassPre != null) glassPre.Dispose();
+                                if (blurDone != null) blurDone.Dispose();
+                                glassPre = gp; gp = null;
+                                blurDone = bl; bl = null;
+                            }
+                            return (Bitmap)null;
+                        }
+                        catch
+                        {
+                            if (gp != null) gp.Dispose();
+                            if (bl != null) bl.Dispose();
+                            throw;
+                        }
+                        finally { shot2.Dispose(); }
+                    });
+                }
             }
             if (blurTask != null && blurTask.IsCompleted && !closing)
             {
-                try { deskBlur = blurTask.Result; glassComp = glassPre; glassPre = null; } catch { deskBlur = null; }
+                Bitmap nextBlur = null, nextComp = null;
+                lock (blurGate)
+                {
+                    nextBlur = blurDone; blurDone = null;
+                    nextComp = glassPre; glassPre = null;
+                }
+                if (deskBlur != null) { deskBlur.Dispose(); deskBlur = null; }
+                if (glassComp != null) { glassComp.Dispose(); glassComp = null; }
+                if (!blurTask.IsFaulted && !blurTask.IsCanceled)
+                {
+                    deskBlur = nextBlur;
+                    glassComp = nextComp;
+                }
+                else
+                {
+                    if (nextBlur != null) nextBlur.Dispose();
+                    if (nextComp != null) nextComp.Dispose();
+                }
                 blurTask = null; lastStaticKey = int.MinValue; dirty = true;
             }
             if (Pop && moving) PopAnim.Touch();
@@ -1045,7 +1106,7 @@ namespace MacDock
                 else PresentFrame(Rectangle.Empty);
             }
             if (!scrolling) ScrollStats(false, 0);
-            if (!moving && !closing && Environment.TickCount - lastTrimTick > 700) { lastTrimTick = Environment.TickCount; MemTrim.Now(false); }
+            if (!moving && !closing && mono.ElapsedMilliseconds - lastTrimTick > 700) { lastTrimTick = mono.ElapsedMilliseconds; MemTrim.Now(false); }
             if (moving && animN < animDt.Length) animDt[animN++] = dt;
             if (!moving && animN > 0) FlushAnimLog();
             if (!moving && !closing && prog >= 1 && perf != null) { perf.End(vsync.Dt); perf = null; }
@@ -1195,10 +1256,12 @@ namespace MacDock
             surface.Present(Handle, Home.X, Home.Y + (int)Math.Round((1 - e) * riseMax), a); if (band.IsEmpty) stale = false;
         }
         bool primed;
-        int lastTrimTick;
+        long lastTrimTick;
+        readonly object blurGate = new object();
         string stepLog = ""; int nRender; long tFirstPres; string rdbg;
         Bitmap glassComp;
         Bitmap deskBlur; // the desktop, blurred once when the overview opens (same glass as Control Center)
+        Bitmap blurDone;
         Color PanelTint { get { return !panelStyle ? Color.FromArgb(96, 36, 38, 48) : Color.FromArgb(70, 40, 48, 62); } }
 
         Bitmap pendingShot; Bitmap glassPre; System.Threading.Tasks.Task<Bitmap> blurTask; static Bitmap sGrid; static int sGridStamp; static HashSet<string> sGridIcons;
@@ -2202,14 +2265,30 @@ namespace MacDock
         // Moves src (an app, or a whole folder) before or after dst in the user's own order, and switches to Custom.
         void ReorderTiles(Tile src, Tile dst, bool after)
         {
+            if (src == null || dst == null) return;
             List<string> order = allTiles.Select(t => t.Target).Where(x => x != null).ToList();
-            List<string> moving = src.Folder != null ? src.Members.Select(m => m.Target).ToList() : new List<string> { src.Target };
+            List<string> moving = src.Folder != null
+                ? (src.Members != null ? src.Members.Where(m => m != null && m.Target != null).Select(m => m.Target).ToList() : new List<string>())
+                : (src.Target != null ? new List<string> { src.Target } : new List<string>());
+            if (moving.Count == 0) return;
             order.RemoveAll(x => moving.Contains(x));
 
-            string anchor = dst.Folder != null
-                ? (after ? dst.Members.Last(m => order.Contains(m.Target)).Target : dst.Members.First(m => order.Contains(m.Target)).Target)
-                : dst.Target;
-            int at = order.IndexOf(anchor);
+            string anchor = null;
+            if (dst.Folder != null)
+            {
+                if (dst.Members != null && dst.Members.Count > 0)
+                {
+                    Tile hit = after
+                        ? dst.Members.LastOrDefault(m => m != null && m.Target != null && order.Contains(m.Target))
+                        : dst.Members.FirstOrDefault(m => m != null && m.Target != null && order.Contains(m.Target));
+                    if (hit != null) anchor = hit.Target;
+                }
+            }
+            else
+            {
+                anchor = dst.Target;
+            }
+            int at = anchor != null ? order.IndexOf(anchor) : -1;
             if (at < 0) at = order.Count; else if (after) at++;
             order.InsertRange(at, moving);
             LaunchpadOrder.SetOrder(order);
@@ -2500,8 +2579,18 @@ namespace MacDock
             return s.Substring(0, s.Length - (s.Length > 1 && char.IsLowSurrogate(s[s.Length - 1]) ? 2 : 1));
         }
 
+        static void DisposeTiles(List<Tile> list)
+        {
+            if (list == null) return;
+            foreach (Tile t in list)
+            {
+                if (t != null && t.Icon != null) { try { t.Icon.Dispose(); } catch { } t.Icon = null; }
+            }
+        }
+
         void RefreshSearch()
         {
+            List<Tile> oldFiles = fileTiles;
             fileTiles = new List<Tile>();
             int seq = ++fileSeq;
             string q = search;
@@ -2512,6 +2601,7 @@ namespace MacDock
                     var made = new List<Tile>();
                     foreach (Spotlight.Result r in found.Take(24))
                     {
+                        if (disposedFlag || seq != fileSeq) { DisposeTiles(made); return; }
                         Bitmap raw = DockForm.LoadShellIcon(r.Path, 0, 0);
                         made.Add(new Tile { Name = r.Name, Target = r.Path, IsFile = true, Icon = raw == null ? null : DockForm.Tile(raw) });
                     }
@@ -2519,18 +2609,21 @@ namespace MacDock
                     {
                         BeginInvoke(new Action(() =>
                         {
-                            if (disposedFlag || seq != fileSeq) return;
+                            if (disposedFlag || seq != fileSeq) { DisposeTiles(made); return; }
+                            List<Tile> prevFiles = fileTiles;
                             fileTiles = made;
                             ApplyFilter();
+                            DisposeTiles(prevFiles);
                             if (selected >= tiles.Count) selected = tiles.Count > 0 ? 0 : -1;
                             LayoutAll();
                             dirty = true;
                             Kick();
                         }));
                     }
-                    catch { }
+                    catch { DisposeTiles(made); }
                 });
             ApplyFilter();
+            DisposeTiles(oldFiles);
             scroll = new Spring(0);
             scrollGoal = 0;
             gridPage = 0;
@@ -2732,11 +2825,20 @@ namespace MacDock
         {
             if (disposing)
             {
+                lock (blurGate)
+                {
+                    disposedFlag = true;
+                    if (pendingShot != null) { pendingShot.Dispose(); pendingShot = null; }
+                    if (blurDone != null) { blurDone.Dispose(); blurDone = null; }
+                    if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
+                }
+                DisposeTiles(fileTiles);
+                fileTiles.Clear();
                 timer.Dispose(); caretTimer.Dispose();
+                if (ghostAttr != null) ghostAttr.Dispose();
                 if (caretPatch != null) { caretPatch.Dispose(); caretPatch = null; }
                 if (deskBlur != null) { deskBlur.Dispose(); deskBlur = null; }
                 if (glassComp != null) { glassComp.Dispose(); glassComp = null; }
-                if (glassPre != null) { glassPre.Dispose(); glassPre = null; }
             }
             base.Dispose(disposing);
         }

@@ -63,7 +63,7 @@ pub struct ControlCenter {
     drag: Option<Id>,
     brightness: f32,
     volume: f32,
-    closed_at: std::time::Instant,
+    closed_at: Option<std::time::Instant>,
     dark_mode: bool,
 }
 
@@ -101,7 +101,7 @@ fn set_dark_mode(dark: bool) {
 
 impl ControlCenter {
     pub fn new() -> ControlCenter {
-        ControlCenter { hwnd: HWND::default(), gfx: None, w: 0, h: 0, pos: (0, 0), visible: false, open: Spring::new(0.0), timer: false, last: std::time::Instant::now(), need: true, hits: vec![], drag: None, brightness: 0.7, volume: 0.5, closed_at: std::time::Instant::now() - std::time::Duration::from_secs(5), dark_mode: true }
+        ControlCenter { hwnd: HWND::default(), gfx: None, w: 0, h: 0, pos: (0, 0), visible: false, open: Spring::new(0.0), timer: false, last: std::time::Instant::now(), need: true, hits: vec![], drag: None, brightness: 0.7, volume: 0.5, closed_at: None, dark_mode: true }
     }
     pub fn dirty(&mut self) {
         if self.visible && self.drag.is_none() {
@@ -120,7 +120,7 @@ impl ControlCenter {
     pub fn toggle(&mut self) {
         if self.visible {
             self.close();
-        } else if self.closed_at.elapsed().as_millis() > 350 {
+        } else if self.closed_at.map(|t| t.elapsed().as_millis() > 350).unwrap_or(true) {
             self.show();
         }
     }
@@ -162,7 +162,7 @@ impl ControlCenter {
             return;
         }
         self.visible = false;
-        self.closed_at = std::time::Instant::now();
+        self.closed_at = Some(std::time::Instant::now());
         self.open.goal = 0.0;
         self.kick();
     }

@@ -299,93 +299,95 @@ namespace MacDock
 
         void DrawClipboard(Graphics g, RectangleF pill, float y, Brush white, Brush gray, int alpha)
         {
-            var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
             if (clips.Count == 0)
             {
-                g.DrawStringAA(ClipOn ? "Nothing copied yet" : "Clipboard history is off", bodyFont, gray, new RectangleF(pill.Left, pill.Top + y, pill.Width, 28), center);
+                using (var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawStringAA(ClipOn ? "Nothing copied yet" : "Clipboard history is off", bodyFont, gray, new RectangleF(pill.Left, pill.Top + y, pill.Width, 28), center);
                 return;
             }
             int rows = Math.Min(ClipMax, clips.Count);
             if (!listWheeling || !listIsClip) clipScroll = Math.Max(0, Math.Min(clipScroll, clips.Count - rows));
-            var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-            Point cur = PointToClient(Cursor.Position);
-            float d = 28 * Ds;
-            float used = 0, limit = ClipMax * ClipRowH;
-            double pos = listWheeling && listIsClip ? clipShown.Value : Math.Max(0, Math.Min(clipShown.Value, clips.Count - rows));
-            int first = (int)pos;
-            var view = Rectangle.Ceiling(new RectangleF(pill.Left, pill.Top + y + 2, pill.Width, limit - 2));
-            var clip = g.Save();
-            g.SetClip(view, CombineMode.Intersect);
-            if (first < clips.Count) used = -(float)Math.Round((pos - first) * ClipRowH);
-            for (int i = first; i < clips.Count && used < limit - 0.5f; i++)
+            using (var fmt = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
-                ClipEntry c = clips[i];
-                float keep = 1 - c.Gone;
-                int ra = (int)(alpha * keep);
-                var r = new Rectangle((int)pill.Left + 10, (int)(pill.Top + y + 2 + used), (int)pill.Width - 20, ClipRowH - 4);
-                used += keep * ClipRowH;
-                var seen = Rectangle.Intersect(r, view);
-                bool hot = !c.Removing && seen.Contains(cur);
-                float xd = 16 * Ds;
-                var x = new Rectangle((int)(r.Right - xd - 8), (int)(r.Top + (r.Height - xd) / 2f), (int)xd, (int)xd);
-                if (hot && view.Contains(x)) hits.Add(new Hit { Rect = x, Click = () => c.Removing = true }); // hits win over the row, so it never copies or drags
-                var pin = new Rectangle((int)(x.Left - xd - 6), x.Top, x.Width, x.Height);
-                if (hot && ClipPinsOn && view.Contains(pin)) hits.Add(new Hit { Rect = pin, Click = () => ClipTogglePin(c) });
-                if (!c.Removing && !seen.IsEmpty) clipRects.Add(new ClipRect { Rect = seen, Item = c });
-                var state = g.Save();
-                if (c.Removing) g.SetClip(new RectangleF(r.Left, r.Top, r.Width, Math.Max(0, keep * ClipRowH - 4)), CombineMode.Intersect);
-                if (hot)
-                    using (var path = Layered.RoundedRect(r, 10))
-                    using (var fb = new SolidBrush(A(Color.FromArgb(34, 255, 255, 255), alpha)))
-                        g.FillPath(fb, path);
-                var box = new RectangleF(r.Left + 8, r.Top + (r.Height - d) / 2f, d, d);
-                if (c.Thumb != null)
+                Point cur = PointToClient(Cursor.Position);
+                float d = 28 * Ds;
+                float used = 0, limit = ClipMax * ClipRowH;
+                double pos = listWheeling && listIsClip ? clipShown.Value : Math.Max(0, Math.Min(clipShown.Value, clips.Count - rows));
+                int first = (int)pos;
+                var view = Rectangle.Ceiling(new RectangleF(pill.Left, pill.Top + y + 2, pill.Width, limit - 2));
+                var clip = g.Save();
+                g.SetClip(view, CombineMode.Intersect);
+                if (first < clips.Count) used = -(float)Math.Round((pos - first) * ClipRowH);
+                for (int i = first; i < clips.Count && used < limit - 0.5f; i++)
                 {
-                    float s = d / Math.Max(c.Thumb.Width, c.Thumb.Height), w = c.Thumb.Width * s, h = c.Thumb.Height * s;
-                    var dest = new Rectangle((int)(box.X + (d - w) / 2f), (int)(box.Y + (d - h) / 2f), (int)w, (int)h);
-                    using (var ia = new ImageAttributes())
+                    ClipEntry c = clips[i];
+                    float keep = 1 - c.Gone;
+                    int ra = (int)(alpha * keep);
+                    var r = new Rectangle((int)pill.Left + 10, (int)(pill.Top + y + 2 + used), (int)pill.Width - 20, ClipRowH - 4);
+                    used += keep * ClipRowH;
+                    var seen = Rectangle.Intersect(r, view);
+                    bool hot = !c.Removing && seen.Contains(cur);
+                    float xd = 16 * Ds;
+                    var x = new Rectangle((int)(r.Right - xd - 8), (int)(r.Top + (r.Height - xd) / 2f), (int)xd, (int)xd);
+                    if (hot && view.Contains(x)) hits.Add(new Hit { Rect = x, Click = () => c.Removing = true }); // hits win over the row, so it never copies or drags
+                    var pin = new Rectangle((int)(x.Left - xd - 6), x.Top, x.Width, x.Height);
+                    if (hot && ClipPinsOn && view.Contains(pin)) hits.Add(new Hit { Rect = pin, Click = () => ClipTogglePin(c) });
+                    if (!c.Removing && !seen.IsEmpty) clipRects.Add(new ClipRect { Rect = seen, Item = c });
+                    var state = g.Save();
+                    if (c.Removing) g.SetClip(new RectangleF(r.Left, r.Top, r.Width, Math.Max(0, keep * ClipRowH - 4)), CombineMode.Intersect);
+                    if (hot)
+                        using (var path = Layered.RoundedRect(r, 10))
+                        using (var fb = new SolidBrush(A(Color.FromArgb(34, 255, 255, 255), alpha)))
+                            g.FillPath(fb, path);
+                    var box = new RectangleF(r.Left + 8, r.Top + (r.Height - d) / 2f, d, d);
+                    if (c.Thumb != null)
                     {
-                        ia.SetColorMatrix(new ColorMatrix { Matrix33 = ra / 255f });
-                        g.DrawImage(c.Thumb, dest, 0, 0, c.Thumb.Width, c.Thumb.Height, GraphicsUnit.Pixel, ia);
+                        float s = d / Math.Max(c.Thumb.Width, c.Thumb.Height), w = c.Thumb.Width * s, h = c.Thumb.Height * s;
+                        var dest = new Rectangle((int)(box.X + (d - w) / 2f), (int)(box.Y + (d - h) / 2f), (int)w, (int)h);
+                        using (var ia = new ImageAttributes())
+                        {
+                            ia.SetColorMatrix(new ColorMatrix { Matrix33 = ra / 255f });
+                            g.DrawImage(c.Thumb, dest, 0, 0, c.Thumb.Width, c.Thumb.Height, GraphicsUnit.Pixel, ia);
+                        }
                     }
-                }
-                else
-                {
-                    using (var path = Layered.RoundedRect(Rectangle.Round(box), (int)(7 * Ds)))
-                    using (var fb = new SolidBrush(A(Color.FromArgb(40, 255, 255, 255), ra)))
-                        g.FillPath(fb, path);
-                    IslandSharp.Cc(g, c.Files != null ? "doc" : "textlines", box.X + d / 2f, box.Y + d / 2f, d / 36f, A(Color.White, ra));
-                }
-                float tx = box.Right + 10, tw = (hot ? (ClipPinsOn ? pin.Left : x.Left) - 6 : r.Right - (c.Pinned ? 28 : 10)) - tx;
-                var face = c.IsImage ? bodyFont : Typography.FontFor(bodyFont, c.Label);
-                using (var rw = new SolidBrush(A(((SolidBrush)white).Color, (int)(255 * keep))))
-                using (var rg = new SolidBrush(A(((SolidBrush)gray).Color, (int)(255 * keep))))
-                {
-                    g.DrawStringAA(c.Label, face, rw, new RectangleF(tx, r.Top + 1, tw, r.Height / 2f), fmt);
-                    g.DrawStringAA(c.Sub, nameFont, rg, new RectangleF(tx, r.Top + r.Height / 2f, tw, r.Height / 2f - 1), fmt);
-                }
-                if (hot)
-                {
-                    float m = xd * 0.32f;
-                    using (var fb = new SolidBrush(A(Color.FromArgb(110, 110, 116), alpha))) g.FillEllipse(fb, x);
-                    using (var pen = new Pen(A(Color.White, alpha), 1.4f))
+                    else
                     {
-                        g.DrawLine(pen, x.Left + m, x.Top + m, x.Right - m, x.Bottom - m);
-                        g.DrawLine(pen, x.Right - m, x.Top + m, x.Left + m, x.Bottom - m);
+                        using (var path = Layered.RoundedRect(Rectangle.Round(box), (int)(7 * Ds)))
+                        using (var fb = new SolidBrush(A(Color.FromArgb(40, 255, 255, 255), ra)))
+                            g.FillPath(fb, path);
+                        IslandSharp.Cc(g, c.Files != null ? "doc" : "textlines", box.X + d / 2f, box.Y + d / 2f, d / 36f, A(Color.White, ra));
                     }
+                    float tx = box.Right + 10, tw = (hot ? (ClipPinsOn ? pin.Left : x.Left) - 6 : r.Right - (c.Pinned ? 28 : 10)) - tx;
+                    var face = c.IsImage ? bodyFont : Typography.FontFor(bodyFont, c.Label);
+                    using (var rw = new SolidBrush(A(((SolidBrush)white).Color, (int)(255 * keep))))
+                    using (var rg = new SolidBrush(A(((SolidBrush)gray).Color, (int)(255 * keep))))
+                    {
+                        g.DrawStringAA(c.Label, face, rw, new RectangleF(tx, r.Top + 1, tw, r.Height / 2f), fmt);
+                        g.DrawStringAA(c.Sub, nameFont, rg, new RectangleF(tx, r.Top + r.Height / 2f, tw, r.Height / 2f - 1), fmt);
+                    }
+                    if (hot)
+                    {
+                        float m = xd * 0.32f;
+                        using (var fb = new SolidBrush(A(Color.FromArgb(110, 110, 116), alpha))) g.FillEllipse(fb, x);
+                        using (var pen = new Pen(A(Color.White, alpha), 1.4f))
+                        {
+                            g.DrawLine(pen, x.Left + m, x.Top + m, x.Right - m, x.Bottom - m);
+                            g.DrawLine(pen, x.Right - m, x.Top + m, x.Left + m, x.Bottom - m);
+                        }
+                    }
+                    if (ClipPinsOn && (hot || c.Pinned))
+                    {
+                        var at = hot ? pin : x;
+                        DrawPin(g, at.Left + at.Width / 2f, at.Top + at.Height / 2f, xd / 18f, A(c.Pinned ? Color.FromArgb(255, 159, 10) : Color.FromArgb(170, 255, 255, 255), ra));
+                    }
+                    g.Restore(state);
                 }
-                if (ClipPinsOn && (hot || c.Pinned))
-                {
-                    var at = hot ? pin : x;
-                    DrawPin(g, at.Left + at.Width / 2f, at.Top + at.Height / 2f, xd / 18f, A(c.Pinned ? Color.FromArgb(255, 159, 10) : Color.FromArgb(170, 255, 255, 255), ra));
-                }
-                g.Restore(state);
+                g.Restore(clip);
+                float fy = pill.Top + y + 6 + Math.Min(used, limit), bh = 24 * Ds;
+                g.DrawStringAA(clips.Count > rows ? AppLanguage.Format("{0} items  ·  scroll", clips.Count) : "Click to copy  ·  drag out", nameFont, gray,
+                    new RectangleF(pill.Left + 22, fy, pill.Width - 140 * Ds, bh), fmt);
+                DrawBtn(g, pill, pill.Right - 14, fy + bh / 2f, 76 * Ds, "Clear all", alpha, ClipClearUnpinned);
             }
-            g.Restore(clip);
-            float fy = pill.Top + y + 6 + Math.Min(used, limit), bh = 24 * Ds;
-            g.DrawStringAA(clips.Count > rows ? AppLanguage.Format("{0} items  ·  scroll", clips.Count) : "Click to copy  ·  drag out", nameFont, gray,
-                new RectangleF(pill.Left + 22, fy, pill.Width - 140 * Ds, bh), fmt);
-            DrawBtn(g, pill, pill.Right - 14, fy + bh / 2f, 76 * Ds, "Clear all", alpha, ClipClearUnpinned);
         }
     }
 }

@@ -106,7 +106,12 @@ namespace MacDock
             AddTileOnce();
             var t = new System.Windows.Forms.Timer { Interval = 3000 };
             // Never switched back on by itself: after a restart or crash it stays off until the user turns it on.
-            t.Tick += (s, e) => { t.Stop(); t.Dispose(); try { Recover(); if (On && !running) SetCfg.SetBool("stage-manager", false); } catch (Exception ex) { Program.Log(ex); } };
+            t.Tick += (s, e) =>
+            {
+                t.Stop(); t.Dispose();
+                try { Recover(); } catch (Exception ex) { Program.Log(ex); }
+                try { if (On && !running) SetCfg.SetBool("stage-manager", false); } catch (Exception ex) { Program.Log(ex); }
+            };
             t.Start();
         }
 
@@ -143,7 +148,7 @@ namespace MacDock
                 HideIcons(!DesktopItems);
                 IntPtr front = current == null ? IntPtr.Zero : current.Windows.FirstOrDefault();
                 var all = groups.SelectMany(g => g.Windows).ToList();
-                foreach (Group g in groups) if (g.Card != null) g.Card.Dispose();
+                foreach (Group g in groups) DisposeGroup(g);
                 groups.Clear(); current = null;
                 foreach (IntPtr h in all)
                 {
@@ -152,6 +157,8 @@ namespace MacDock
                     g.Windows.Add(h);
                     if (h == front) current = g;
                 }
+                if (strip != null)
+                    strip.Update(groups.Where(g => g != current).Take(MaxCards).ToList(), current == null ? new List<Rectangle>() : current.Windows.Where(h => IsWindow(h) && !IsIconic(h)).Select(Frame).ToList());
                 if (current == null) return;
                 foreach (IntPtr h in all)
                     if (!current.Windows.Contains(h)) StageOut(h, false);
@@ -193,12 +200,12 @@ namespace MacDock
             if (!running) return;
             running = false;
             if (timer != null) { timer.Dispose(); timer = null; }
-            if (strip != null) { strip.Dispose(); strip = null; }
+            if (strip != null) { strip.Picked -= Pick; strip.Dispose(); strip = null; }
             Restore(saved);
             lock (owned) owned.Clear();
             saved.Clear(); lastAt.Clear(); lastOuter.Clear(); shotAt.Clear();
             lock (Shots) { foreach (Bitmap b in Shots.Values) b.Dispose(); Shots.Clear(); }
-            foreach (Group g in groups) if (g.Card != null) g.Card.Dispose();
+            foreach (Group g in groups) DisposeGroup(g);
             groups.Clear(); current = null;
             if (iconsHidden) HideIcons(false);
             try { File.Delete(StatePath); } catch { }
@@ -216,19 +223,23 @@ namespace MacDock
         {
             foreach (var kv in all.ToList())
             {
-                uint pid; GetWindowThreadProcessId(kv.Key, out pid);
-                if (!IsWindow(kv.Key) || pid != kv.Value.Pid) continue;
-                // A window the user minimized themselves stays minimized.
-                if (IsIconic(kv.Key) && !Owns(kv.Key)) continue;
-                PLACEMENT p = kv.Value.Place;
-                p.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a hung app can't stall the dock
-                p.showCmd = p.showCmd == 3 ? 3 : 4; // maximized, else shown without taking focus
-                SetWindowPlacement(kv.Key, ref p);
-                if (p.showCmd == 3) continue;
-                // A minimized window comes back where it was minimized from, whatever the placement says: move it as well.
-                Rectangle r = Rectangle.FromLTRB(p.normal.Left, p.normal.Top, p.normal.Right, p.normal.Bottom);
-                r.Offset(WorkOffset(r));
-                SetWindowPos(kv.Key, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, 0x0004 | 0x0010 | 0x4000); // no z-order change, no activate, async
+                try
+                {
+                    uint pid; GetWindowThreadProcessId(kv.Key, out pid);
+                    if (!IsWindow(kv.Key) || pid != kv.Value.Pid) continue;
+                    // A window the user minimized themselves stays minimized.
+                    if (IsIconic(kv.Key) && !Owns(kv.Key)) continue;
+                    PLACEMENT p = kv.Value.Place;
+                    p.flags |= 4; // WPF_ASYNCWINDOWPLACEMENT: a hung app can't stall the dock
+                    p.showCmd = p.showCmd == 3 ? 3 : 4; // maximized, else shown without taking focus
+                    SetWindowPlacement(kv.Key, ref p);
+                    if (p.showCmd == 3) continue;
+                    // A minimized window comes back where it was minimized from, whatever the placement says: move it as well.
+                    Rectangle r = Rectangle.FromLTRB(p.normal.Left, p.normal.Top, p.normal.Right, p.normal.Bottom);
+                    r.Offset(WorkOffset(r));
+                    SetWindowPos(kv.Key, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, 0x0004 | 0x0010 | 0x4000); // no z-order change, no activate, async
+                }
+                catch (Exception ex) { Program.Log("STAGE restore window failed: " + ex.Message); }
             }
         }
 
@@ -244,24 +255,57 @@ namespace MacDock
             string path = StatePath;
             if (!File.Exists(path)) return;
             var all = new Dictionary<IntPtr, Saved>();
-            foreach (string line in File.ReadAllLines(path))
+            int badLines = 0;
+            bool restoreIcons = false;
+            try
             {
-                if (line == "icons") { HideIcons(false); continue; }
-                long[] v = line.Split(' ').Select(x => long.Parse(x, CultureInfo.InvariantCulture)).ToArray();
-                if (v.Length != 8) continue;
-                var p = new PLACEMENT { length = Marshal.SizeOf(typeof(PLACEMENT)), showCmd = (int)v[2], min = new Point(-1, -1), max = new Point(-1, -1), normal = new Win32.RECT { Left = (int)v[3], Top = (int)v[4], Right = (int)v[5], Bottom = (int)v[6] } };
-                var h = new IntPtr(v[0]);
-                all[h] = new Saved { Pid = (uint)v[1], Place = p };
-                if (v[7] == 1) lock (owned) owned[h] = Environment.TickCount;
+                string[] rawLines = File.ReadAllLines(path);
+                foreach (string line in rawLines)
+                {
+                    string trimmed = line == null ? "" : line.Trim();
+                    if (trimmed.Length == 0) continue;
+                    if (trimmed == "icons") { restoreIcons = true; continue; }
+                    string[] parts = trimmed.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length != 8)
+                    {
+                        badLines++;
+                        Program.Log("STAGE skipping malformed restore line: " + trimmed);
+                        continue;
+                    }
+                    long[] v = new long[8];
+                    bool ok = true;
+                    for (int k = 0; k < 8; k++)
+                    {
+                        if (!long.TryParse(parts[k], NumberStyles.Integer, CultureInfo.InvariantCulture, out v[k])) { ok = false; break; }
+                    }
+                    if (!ok)
+                    {
+                        badLines++;
+                        Program.Log("STAGE skipping malformed restore line: " + trimmed);
+                        continue;
+                    }
+                    var p = new PLACEMENT { length = Marshal.SizeOf(typeof(PLACEMENT)), showCmd = (int)v[2], min = new Point(-1, -1), max = new Point(-1, -1), normal = new Win32.RECT { Left = (int)v[3], Top = (int)v[4], Right = (int)v[5], Bottom = (int)v[6] } };
+                    var h = new IntPtr(v[0]);
+                    all[h] = new Saved { Pid = (uint)v[1], Place = p };
+                    if (v[7] == 1) lock (owned) owned[h] = Environment.TickCount;
+                }
+                if (restoreIcons)
+                {
+                    try { HideIcons(false); } catch (Exception ex) { Program.Log("STAGE recover icons failed: " + ex.Message); }
+                }
+                Restore(all);
+                Program.Log("STAGE restored " + all.Count + " windows" + (badLines > 0 ? " (skipped " + badLines + " bad lines)" : ""));
             }
-            Restore(all);
-            lock (owned) owned.Clear();
-            File.Delete(path);
-            Program.Log("STAGE restored " + all.Count + " windows");
+            finally
+            {
+                lock (owned) owned.Clear();
+                try { if (File.Exists(path)) File.Delete(path); } catch (Exception ex) { Program.Log("STAGE delete restore file failed: " + ex.Message); }
+            }
         }
 
         static void Persist()
         {
+            string tmp = StatePath + ".tmp";
             try
             {
                 var lines = new List<string>();
@@ -271,9 +315,15 @@ namespace MacDock
                     Win32.RECT r = kv.Value.Place.normal;
                     lines.Add(string.Join(" ", new long[] { kv.Key.ToInt64(), kv.Value.Pid, kv.Value.Place.showCmd, r.Left, r.Top, r.Right, r.Bottom, Owns(kv.Key) ? 1 : 0 }.Select(x => x.ToString(CultureInfo.InvariantCulture)).ToArray()));
                 }
-                File.WriteAllLines(StatePath, lines.ToArray());
+                File.WriteAllLines(tmp, lines.ToArray());
+                if (File.Exists(StatePath)) File.Replace(tmp, StatePath, null);
+                else File.Move(tmp, StatePath);
             }
-            catch (Exception ex) { Program.Log(ex); }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                Program.Log(ex);
+            }
         }
 
         static void Remember(IntPtr h)
@@ -356,30 +406,57 @@ namespace MacDock
 
         static Group GroupFor(IntPtr h) { string k = KeyOf(h); return groups.FirstOrDefault(g => g.Key == k); }
 
+        static void DisposeGroup(Group g)
+        {
+            if (g == null) return;
+            if (g.Card != null) { g.Card.Dispose(); g.Card = null; }
+            if (g.Icon != null) { g.Icon.Dispose(); g.Icon = null; }
+        }
+
         static Group NewGroup(IntPtr h)
         {
             var g = new Group { Key = KeyOf(h), Name = WinUtil.TitleOf(h) };
             uint pid; GetWindowThreadProcessId(h, out pid);
             ThreadPool.QueueUserWorkItem(_ =>
             {
+                Bitmap icon = null;
                 try
                 {
                     string name = null;
                     try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) name = p.MainModule.FileVersionInfo.FileDescription; } catch { }
-                    Bitmap icon = Pwa.WindowIcon(h);
-                    if (icon == null) try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) using (Icon i = Icon.ExtractAssociatedIcon(p.MainModule.FileName)) icon = i.ToBitmap(); } catch { }
-                    Ui(() => { if (!string.IsNullOrWhiteSpace(name) && name != "Application Frame Host") g.Name = name; g.Icon = icon; Dirty(g); });
+                    icon = Pwa.WindowIcon(h);
+                    if (icon == null) try { using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) using (Icon i = Icon.ExtractAssociatedIcon(p.MainModule.FileName)) if (i != null) icon = i.ToBitmap(); } catch { }
+                    Bitmap captured = icon;
+                    icon = null;
+                    Ui(() =>
+                    {
+                        if (!groups.Contains(g)) { if (captured != null) captured.Dispose(); return; }
+                        if (!string.IsNullOrWhiteSpace(name) && name != "Application Frame Host") g.Name = name;
+                        if (g.Icon != null && !ReferenceEquals(g.Icon, captured)) g.Icon.Dispose();
+                        g.Icon = captured;
+                        Dirty(g);
+                    }, () => { if (captured != null) captured.Dispose(); });
                 }
-                catch (Exception ex) { Program.Log(ex); }
+                catch (Exception ex) { if (icon != null) icon.Dispose(); Program.Log(ex); }
             });
             return g;
         }
 
-        static void Ui(Action a)
+        static void Ui(Action a) { Ui(a, null); }
+
+        static void Ui(Action a, Action onDrop)
         {
             var s = strip;
-            if (s == null || s.IsDisposed || !s.IsHandleCreated) return;
-            try { s.BeginInvoke((Action)(() => { if (running) a(); })); } catch { }
+            if (s == null || s.IsDisposed || !s.IsHandleCreated) { if (onDrop != null) onDrop(); return; }
+            try
+            {
+                s.BeginInvoke((Action)(() =>
+                {
+                    if (running) a();
+                    else if (onDrop != null) onDrop();
+                }));
+            }
+            catch { if (onDrop != null) onDrop(); }
         }
 
         static void Dirty(Group g) { if (g.Card != null) { g.Card.Dispose(); g.Card = null; } if (strip != null) strip.Invalid(); }
@@ -395,8 +472,8 @@ namespace MacDock
             Action<Bitmap> leave = shot =>
             {
                     Group g = groups.FirstOrDefault(x => x.Windows.Contains(h));
+                    if (g == null) { if (shot != null) shot.Dispose(); return; }
                     if (shot != null) Keep(h, shot);
-                    if (g == null) return;
                     if (g != current && IsWindow(h) && !IsIconic(h) && (fly || Win32.GetForegroundWindow() != h)) // fly: it was in front until this switch
                     {
                         lock (owned) owned[h] = Environment.TickCount;
@@ -421,7 +498,7 @@ namespace MacDock
             {
                 Bitmap shot = null;
                 try { shot = Snapshot(h); } catch (Exception ex) { Program.Log(ex); }
-                Ui(() => leave(shot));
+                Ui(() => leave(shot), () => { if (shot != null) shot.Dispose(); });
             });
         }
 
@@ -444,7 +521,8 @@ namespace MacDock
                 Bitmap shot = null;
                 try { shot = Snapshot(h); } catch (Exception ex) { Program.Log(ex); }
                 shooting = false;
-                Ui(() => { if (shot == null) return; if (current != null && current.Windows.Contains(h) && !IsIconic(h)) Keep(h, shot); else shot.Dispose(); });
+                Ui(() => { if (shot == null) return; if (current != null && current.Windows.Contains(h) && !IsIconic(h)) Keep(h, shot); else shot.Dispose(); },
+                    () => { if (shot != null) shot.Dispose(); });
             });
         }
 
@@ -467,10 +545,15 @@ namespace MacDock
                     float k = dpi / (float)system;
                     part = new Rectangle((int)(part.X * k), (int)(part.Y * k), (int)(part.Width * k), (int)(part.Height * k));
                 }
+                if (part.Width <= 0 || part.Height <= 0) return null;
                 float s = Math.Min(1f, 1200f / part.Width);
                 var small = new Bitmap(Math.Max(1, (int)(part.Width * s)), Math.Max(1, (int)(part.Height * s)), PixelFormat.Format32bppPArgb);
-                using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(full, new Rectangle(0, 0, small.Width, small.Height), part, GraphicsUnit.Pixel); }
-                return small;
+                try
+                {
+                    using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = InterpolationMode.HighQualityBilinear; g.DrawImage(full, new Rectangle(0, 0, small.Width, small.Height), part, GraphicsUnit.Pixel); }
+                    return small;
+                }
+                catch { small.Dispose(); throw; }
             }
         }
 
@@ -536,12 +619,12 @@ namespace MacDock
                 {
                     if (IsWindow(h) && IsWindowVisible(h)) continue;
                     g.Windows.Remove(h); changed = true;
-                    saved.Remove(h); lastAt.Remove(h); lock (owned) owned.Remove(h);
+                    saved.Remove(h); lastAt.Remove(h); lastOuter.Remove(h); shotAt.Remove(h); lock (owned) owned.Remove(h);
                     lock (Shots) { Bitmap b; if (Shots.TryGetValue(h, out b)) { b.Dispose(); Shots.Remove(h); } }
                     Dirty(g);
                 }
                 if (g.Windows.Count > 0) continue;
-                groups.Remove(g); if (g.Card != null) g.Card.Dispose();
+                groups.Remove(g); DisposeGroup(g);
                 if (current == g) current = null;
             }
             if (changed) Persist();

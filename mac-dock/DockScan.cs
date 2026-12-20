@@ -25,8 +25,9 @@ namespace MacDock
         }
 
         static volatile Snap latest;
-        static int scanStart; static volatile bool scanning;
-        public static int RunningMs { get { return scanning ? unchecked(Environment.TickCount - scanStart) : 0; } }
+        static readonly Stopwatch mono = Stopwatch.StartNew();
+        static long scanStart; static volatile bool scanning;
+        public static int RunningMs { get { return scanning ? (int)Math.Min(int.MaxValue, Math.Max(0L, mono.ElapsedMilliseconds - scanStart)) : 0; } }
         static volatile string[] wanted = new string[0];
         static readonly AutoResetEvent wake = new AutoResetEvent(false);
         static readonly object gate = new object();
@@ -68,7 +69,7 @@ namespace MacDock
                     {
                         if (ui.IsDisposed) return;
                         var sw = Stopwatch.StartNew();
-                        scanStart = Environment.TickCount; scanning = true;
+                        scanStart = mono.ElapsedMilliseconds; scanning = true;
                         Snap old = latest, s; try { s = Scan(); } finally { scanning = false; }
                         latest = s;
                         if (sw.ElapsedMilliseconds >= 1000) Program.Log("SLOW DockScan (background, dock unaffected) " + sw.ElapsedMilliseconds + " ms");
@@ -93,7 +94,7 @@ namespace MacDock
             {
                 var s = new Snap();
                 s.Running = DockForm.EnumerateRunningWindows();
-                long now = Environment.TickCount;
+                long now = mono.ElapsedMilliseconds;
                 if (trashAt == 0 || now - trashAt > 3000) { trashFull = RecycleBin.IsFull(); trashAt = now == 0 ? 1 : now; } // looks at every drive, so not on every scan
                 s.TrashFull = trashFull;
                 s.Kinds = new Dictionary<string, Kind?>(StringComparer.OrdinalIgnoreCase);
@@ -162,7 +163,14 @@ namespace MacDock
     // placeholder and swaps the real icon in when it is ready; stale icons keep showing while they are refreshed.
     static class IconWorker
     {
-        sealed class Job { public string Key; public Item It; public bool Disk, Force; public Bitmap Result; public readonly ManualResetEvent Done = new ManualResetEvent(false); }
+        sealed class Job
+        {
+            public string Key; public Item It; public bool Disk, Force; public Bitmap Result;
+            public readonly ManualResetEvent Done = new ManualResetEvent(false);
+            public bool Completed;
+            public int Waiters;
+            public bool DoneDisposed;
+        }
         static readonly Queue<Job> queue = new Queue<Job>();
         static readonly Dictionary<string, Job> pending = new Dictionary<string, Job>(StringComparer.OrdinalIgnoreCase);
         static Thread thread;
@@ -170,10 +178,19 @@ namespace MacDock
         internal static Func<Item, bool> WebFallback;  // true: do not keep this icon on disk
         internal static Action<string, Bitmap> Ready;  // runs on the UI thread
 
+        static void TryDisposeDoneLocked(Job j)
+        {
+            if (j.Completed && j.Waiters == 0 && !j.DoneDisposed)
+            {
+                j.DoneDisposed = true;
+                try { j.Done.Dispose(); } catch { }
+            }
+        }
+
         // Returns the icon if it is ready within waitMs, else null (the result arrives later through Ready).
         public static Bitmap Request(Control ui, string key, Item it, bool disk, bool force, int waitMs)
         {
-            Job j; bool queued;
+            Job j; bool queued; bool needWait = false; bool alreadyDone = false;
             lock (queue)
             {
                 queued = pending.TryGetValue(key, out j);
@@ -183,9 +200,61 @@ namespace MacDock
                     pending[key] = j; queue.Enqueue(j); Monitor.Pulse(queue);
                     if (thread == null) { thread = new Thread(() => Loop(ui)); thread.IsBackground = true; thread.Name = "IconWorker"; thread.SetApartmentState(ApartmentState.STA); thread.Start(); }
                 }
+                if (waitMs > 0)
+                {
+                    if (j.Completed)
+                    {
+                        alreadyDone = true;
+                    }
+                    else if (!j.DoneDisposed)
+                    {
+                        j.Waiters++;
+                        needWait = true;
+                    }
+                }
             }
+            if (alreadyDone)
+            {
+                lock (queue)
+                {
+                    Job p;
+                    if (pending.TryGetValue(key, out p) && p == j)
+                    {
+                        pending.Remove(key);
+                        TryDisposeDoneLocked(j);
+                        return j.Result;
+                    }
+                }
+                return null;
+            }
+            if (!needWait) return null;
             // Only the first asker waits: later rebuilds must not block again on an icon that is still being built.
-            if (waitMs > 0 && j.Done.WaitOne(queued ? 0 : waitMs)) { lock (queue) pending.Remove(key); return j.Result; }
+            bool signaled = false;
+            try
+            {
+                signaled = j.Done.WaitOne(queued ? 0 : waitMs);
+            }
+            catch (ObjectDisposedException) { signaled = j.Completed; }
+            finally
+            {
+                lock (queue)
+                {
+                    j.Waiters--;
+                    TryDisposeDoneLocked(j);
+                }
+            }
+            if (signaled)
+            {
+                lock (queue)
+                {
+                    Job p;
+                    if (pending.TryGetValue(key, out p) && p == j)
+                    {
+                        pending.Remove(key);
+                        return j.Result;
+                    }
+                }
+            }
             return null;
         }
 
@@ -207,10 +276,52 @@ namespace MacDock
                 }
                 catch (Exception ex) { Program.Log(ex); }
                 if (sw.ElapsedMilliseconds >= 1000) Program.Log("SLOW icon build (background, dock unaffected) " + sw.ElapsedMilliseconds + " ms " + j.Key);
-                j.Result = b; j.Done.Set();
+                lock (queue)
+                {
+                    j.Result = b;
+                    j.Completed = true;
+                    if (!j.DoneDisposed)
+                    {
+                        try { j.Done.Set(); } catch { }
+                        TryDisposeDoneLocked(j);
+                    }
+                }
                 Job jj = j;
-                try { if (!ui.IsDisposed && ui.IsHandleCreated) ui.BeginInvoke((Action)(() => { bool mine; lock (queue) { Job p; mine = pending.TryGetValue(jj.Key, out p) && p == jj; if (mine) pending.Remove(jj.Key); } if (mine && jj.Result != null) Ready(jj.Key, jj.Result); })); }
-                catch { }
+                bool posted = false;
+                try
+                {
+                    if (ui != null && !ui.IsDisposed && ui.IsHandleCreated)
+                    {
+                        ui.BeginInvoke((Action)(() =>
+                        {
+                            bool mine;
+                            lock (queue)
+                            {
+                                Job p;
+                                mine = pending.TryGetValue(jj.Key, out p) && p == jj;
+                                if (mine) pending.Remove(jj.Key);
+                            }
+                            if (mine && jj.Result != null)
+                            {
+                                if (Ready != null) Ready(jj.Key, jj.Result);
+                                else { try { jj.Result.Dispose(); } catch { } }
+                            }
+                        }));
+                        posted = true;
+                    }
+                }
+                catch (Exception ex) { Program.Log("IconWorker BeginInvoke failed (" + jj.Key + "): " + ex.Message); }
+                if (!posted)
+                {
+                    bool mine;
+                    lock (queue)
+                    {
+                        Job p;
+                        mine = pending.TryGetValue(jj.Key, out p) && p == jj;
+                        if (mine) pending.Remove(jj.Key);
+                    }
+                    if (mine && jj.Result != null) { try { jj.Result.Dispose(); } catch { } jj.Result = null; }
+                }
             }
         }
     }

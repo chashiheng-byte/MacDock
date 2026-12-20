@@ -42,6 +42,7 @@ namespace MacDock
         static readonly Dictionary<string, Ddc> handles = new Dictionary<string, Ddc>(); // worker thread only
         static bool started, rescan;
         static int ownWriteAt;
+        static bool hasOwnWrite;
 
         public static void Start()
         {
@@ -106,10 +107,27 @@ namespace MacDock
         // The single brightness sliders (island, widget): the built-in panel, else the first adjustable monitor.
         public static void SetMain(int percent)
         {
-            DisplayInfo main;
-            lock (gate) main = list.Find(d => d.Internal) ?? list.Find(d => d.Supported);
-            if (main == null || main.Internal) Brightness.SetInternal(percent);
-            if (main != null) Set(main.Id, percent);
+            Start();
+            bool fallbackInternal = false;
+            int clamped = Math.Max(0, Math.Min(100, percent));
+            lock (gate)
+            {
+                DisplayInfo main = list.Find(d => d.Internal) ?? list.Find(d => d.Supported);
+                if (main == null)
+                {
+                    ownWriteAt = Environment.TickCount;
+                    hasOwnWrite = true;
+                    fallbackInternal = true;
+                }
+                else
+                {
+                    bool link = Linked;
+                    foreach (DisplayInfo d in list)
+                        if (d.Supported && (link || d.Id == main.Id)) Queue(d, percent);
+                    Monitor.PulseAll(gate);
+                }
+            }
+            if (fallbackInternal) Brightness.SetInternal(clamped);
         }
 
         public static int MainExternal()
@@ -129,13 +147,41 @@ namespace MacDock
         // Windows' own brightness event: no keyboard hook, no polling, and it runs whether or not the island does.
         static void Watch()
         {
+            ManagementEventWatcher old = watcher;
+            watcher = null;
+            if (old != null)
+            {
+                try { old.Stop(); } catch { }
+                try { old.Dispose(); } catch { }
+            }
+            ManagementEventWatcher w = null;
             try
             {
-                watcher = new ManagementEventWatcher(new ManagementScope(@"root\WMI"), new WqlEventQuery("SELECT * FROM WmiMonitorBrightnessEvent"));
-                watcher.EventArrived += (s, e) => { try { InternalChanged(Convert.ToInt32(e.NewEvent["Brightness"])); } catch (Exception ex) { Program.Log(ex); } };
-                watcher.Start();
+                w = new ManagementEventWatcher(new ManagementScope(@"root\WMI"), new WqlEventQuery("SELECT * FROM WmiMonitorBrightnessEvent"));
+                w.EventArrived += (s, e) =>
+                {
+                    try
+                    {
+                        if (e.NewEvent != null)
+                        {
+                            using (e.NewEvent)
+                                InternalChanged(Convert.ToInt32(e.NewEvent["Brightness"]));
+                        }
+                    }
+                    catch (Exception ex) { Program.Log(ex); }
+                };
+                w.Start();
+                watcher = w;
+                w = null;
             }
             catch (Exception ex) { Program.Log(ex); } // desktops have no panel to watch
+            finally
+            {
+                if (w != null)
+                {
+                    try { w.Dispose(); } catch { }
+                }
+            }
         }
 
         // Windows changed the panel (brightness keys, auto brightness): remember it and, when linked, follow it.
@@ -143,7 +189,7 @@ namespace MacDock
         {
             lock (gate)
             {
-                if (unchecked(Environment.TickCount - ownWriteAt) < 2000) return; // echo of our own slider
+                if (hasOwnWrite && (uint)unchecked(Environment.TickCount - ownWriteAt) < 2000u) return; // echo of our own slider
                 PanelLevel = percent;
                 PanelSerial++;
                 DisplayInfo panel = list.Find(d => d.Internal);
@@ -161,7 +207,7 @@ namespace MacDock
             int v = Math.Max(d.Internal ? 0 : Min, Math.Min(100, percent));
             d.Percent = v;
             unsaved[d.Id] = v;
-            if (d.Internal) { ownWriteAt = Environment.TickCount; Brightness.SetInternal(v); }
+            if (d.Internal) { ownWriteAt = Environment.TickCount; hasOwnWrite = true; Brightness.SetInternal(v); }
             else pending[d.Id] = v;
         }
 
@@ -215,10 +261,20 @@ namespace MacDock
             SetMonitorBrightness(d.Handle, v);
         }
 
+        static void DestroyHandle(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero) return;
+            try { DestroyPhysicalMonitor(handle); } catch { }
+        }
+
         static void Release()
         {
-            foreach (Ddc d in handles.Values) DestroyPhysicalMonitor(d.Handle);
-            handles.Clear();
+            try
+            {
+                foreach (Ddc d in handles.Values)
+                    if (d != null) DestroyHandle(d.Handle);
+            }
+            finally { handles.Clear(); }
         }
 
         static void Scan()
@@ -229,13 +285,19 @@ namespace MacDock
             try
             {
                 using (var s = new ManagementObjectSearcher(@"root\WMI", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness"))
-                foreach (ManagementObject o in s.Get())
+                using (ManagementObjectCollection results = s.Get())
                 {
-                    string inst = Convert.ToString(o["InstanceName"]);
-                    string[] part = inst.Split('\\');
-                    if (part.Length > 1) internalCodes.Add(part[1].ToUpperInvariant());
-                    if (found.Count == 0) // WmiSetBrightness addresses all built-in panels together
-                        found.Add(new DisplayInfo { Id = "internal", Name = "Built-in Display", Internal = true, Supported = true, Percent = Convert.ToInt32(o["CurrentBrightness"]) });
+                    foreach (ManagementBaseObject item in results)
+                    {
+                        using (item)
+                        {
+                            string inst = Convert.ToString(item["InstanceName"]);
+                            string[] part = inst.Split('\\');
+                            if (part.Length > 1) internalCodes.Add(part[1].ToUpperInvariant());
+                            if (found.Count == 0) // WmiSetBrightness addresses all built-in panels together
+                                found.Add(new DisplayInfo { Id = "internal", Name = "Built-in Display", Internal = true, Supported = true, Percent = Convert.ToInt32(item["CurrentBrightness"]) });
+                        }
+                    }
                 }
             }
             catch { }
@@ -258,14 +320,40 @@ namespace MacDock
                     if (!GetNumberOfPhysicalMonitorsFromHMONITOR(h, out n) || n == 0) continue;
                     var phys = new PHYSICAL_MONITOR[n];
                     if (!GetPhysicalMonitorsFromHMONITOR(h, n, phys)) continue;
-                    for (int i = 0; i < phys.Length; i++)
+                    try
                     {
-                        string id = Clean(code.Length > 0 ? code + "-" + instance : mi.Device) + (i > 0 ? "-" + i : "");
-                        var info = new DisplayInfo { Id = id, Name = EdidName(code, instance) ?? "External Display", Percent = -1 };
-                        Ddc d = Probe(phys[i].Handle, out info.Percent);
-                        if (d != null) { info.Supported = true; handles[id] = d; }
-                        else DestroyPhysicalMonitor(phys[i].Handle);
-                        found.Add(info);
+                        for (int i = 0; i < phys.Length; i++)
+                        {
+                            IntPtr ph = phys[i].Handle;
+                            string id = Clean(code.Length > 0 ? code + "-" + instance : mi.Device) + (i > 0 ? "-" + i : "");
+                            var info = new DisplayInfo { Id = id, Name = EdidName(code, instance) ?? "External Display", Percent = -1 };
+                            Ddc d = Probe(ph, out info.Percent);
+                            if (d != null)
+                            {
+                                Ddc existing;
+                                if (handles.TryGetValue(id, out existing) && existing != null) DestroyHandle(existing.Handle);
+                                info.Supported = true;
+                                handles[id] = d;
+                                phys[i].Handle = IntPtr.Zero;
+                            }
+                            else
+                            {
+                                DestroyHandle(ph);
+                                phys[i].Handle = IntPtr.Zero;
+                            }
+                            found.Add(info);
+                        }
+                    }
+                    finally
+                    {
+                        for (int i = 0; i < phys.Length; i++)
+                        {
+                            if (phys[i].Handle != IntPtr.Zero)
+                            {
+                                DestroyHandle(phys[i].Handle);
+                                phys[i].Handle = IntPtr.Zero;
+                            }
+                        }
                     }
                 }
             }

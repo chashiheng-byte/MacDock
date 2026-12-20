@@ -49,7 +49,9 @@ namespace MacDock
                 }
                 if (h == IntPtr.Zero) h = GetClassLongPtr(hwnd, -14); // GCL_HICON
                 if (h == IntPtr.Zero) return null;
-                using (Icon ico = Icon.FromHandle(h)) return new Bitmap(ico.ToBitmap());
+                using (Icon ico = Icon.FromHandle(h))
+                using (Bitmap raw = ico.ToBitmap())
+                    return new Bitmap(raw);
             }
             catch { return null; }
         }
@@ -189,17 +191,25 @@ namespace MacDock
         [ComImport, Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C")]
         class ApplicationActivationManager { }
 
+        static void ReleaseCom(object o)
+        {
+            if (o != null && Marshal.IsComObject(o))
+                try { Marshal.ReleaseComObject(o); } catch { }
+        }
+
         // Starts (or activates) the app with this id and hands it the same argument string Windows would pass when its toast is clicked.
         public static bool ActivateWithArguments(string aumid, string arguments)
         {
+            IApplicationActivationManager manager = null;
             try
             {
-                var manager = (IApplicationActivationManager)new ApplicationActivationManager();
+                manager = (IApplicationActivationManager)new ApplicationActivationManager();
                 uint pid;
                 int hr = manager.ActivateApplication(aumid, arguments, 0, out pid);
                 return hr >= 0;
             }
             catch { return false; }
+            finally { ReleaseCom(manager); }
         }
 
         static readonly string[] BlockedSchemes = { "file", "javascript", "vbscript", "data", "ms-msdt", "search-ms", "search", "ms-officecmd", "ms-appinstaller", "ms-cxh", "ms-cxh-full", "shell", "cmd" };
@@ -260,15 +270,18 @@ namespace MacDock
 
         static bool IsWebShortcut(string lnk)
         {
+            object shell = null, link = null;
             try
             {
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-                object shell = Activator.CreateInstance(shellType);
-                object link = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                if (shellType == null) return false;
+                shell = Activator.CreateInstance(shellType);
+                link = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
                 string args = (string)link.GetType().InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, link, null) ?? "";
                 return args.IndexOf("--app-id=", StringComparison.OrdinalIgnoreCase) >= 0 || args.IndexOf("--app=", StringComparison.OrdinalIgnoreCase) >= 0;
             }
             catch { return false; }
+            finally { ReleaseCom(link); ReleaseCom(shell); }
         }
 
         // The installed icon of a web app, or null.
@@ -336,10 +349,31 @@ namespace MacDock
             return dst;
         }
 
+        static IEnumerable<string> EnumerateLinks(string root)
+        {
+            var dirs = new Stack<string>();
+            dirs.Push(root);
+            while (dirs.Count > 0)
+            {
+                string dir = dirs.Pop();
+                string[] files = null;
+                try { files = Directory.GetFiles(dir, "*.lnk"); }
+                catch { }
+                if (files != null)
+                    foreach (string f in files) yield return f;
+                string[] subs = null;
+                try { subs = Directory.GetDirectories(dir); }
+                catch { }
+                if (subs != null)
+                    foreach (string sub in subs) dirs.Push(sub);
+            }
+        }
+
         // The .ico of the web app's shortcut; url is the "--app=" address of a matching shortcut that has none.
         static Bitmap ShortcutIcon(string name, string host, out string url)
         {
             url = null;
+            object shell = null;
             try
             {
                 string[] roots =
@@ -349,18 +383,25 @@ namespace MacDock
                 };
                 Type shellType = Type.GetTypeFromProgID("WScript.Shell");
                 if (shellType == null) return null;
-                object shell = Activator.CreateInstance(shellType);
+                shell = Activator.CreateInstance(shellType);
                 string wanted = Normalize(name);
                 foreach (string root in roots)
                 {
                     if (!Directory.Exists(root)) continue;
-                    foreach (string lnk in Directory.GetFiles(root, "*.lnk", SearchOption.AllDirectories))
+                    foreach (string lnk in EnumerateLinks(root))
                     {
                         bool byName = Normalize(Path.GetFileNameWithoutExtension(lnk)) == wanted;
                         if (!byName && host == null) continue; // with a host, only the address decides (a name can be another site's)
-                        object link = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
-                        string args = (string)link.GetType().InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, link, null);
-                        string icon = (string)link.GetType().InvokeMember("IconLocation", System.Reflection.BindingFlags.GetProperty, null, link, null);
+                        object link = null;
+                        string args, icon;
+                        try
+                        {
+                            link = shellType.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                            args = (string)link.GetType().InvokeMember("Arguments", System.Reflection.BindingFlags.GetProperty, null, link, null);
+                            icon = (string)link.GetType().InvokeMember("IconLocation", System.Reflection.BindingFlags.GetProperty, null, link, null);
+                        }
+                        catch { continue; }
+                        finally { ReleaseCom(link); }
                         if (args == null || string.IsNullOrEmpty(icon)) continue;
                         bool appUrl = args.IndexOf("--app=", StringComparison.OrdinalIgnoreCase) >= 0;
                         if (args.IndexOf("--app-id", StringComparison.OrdinalIgnoreCase) < 0 && !appUrl) continue;
@@ -376,6 +417,7 @@ namespace MacDock
                 }
             }
             catch { }
+            finally { ReleaseCom(shell); }
             return null;
         }
 

@@ -34,10 +34,35 @@ namespace MacDock
     {
         [DllImport("dwmapi.dll")] static extern int DwmFlush();
         [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+
+        static readonly object periodLock = new object();
+        static int periodRefs;
+
+        static void AcquireTimerPeriod()
+        {
+            lock (periodLock)
+            {
+                if (periodRefs == 0) timeBeginPeriod(1);
+                periodRefs++;
+            }
+        }
+
+        static void ReleaseTimerPeriod()
+        {
+            lock (periodLock)
+            {
+                if (periodRefs <= 0) return;
+                periodRefs--;
+                if (periodRefs == 0) timeEndPeriod(1);
+            }
+        }
 
         readonly System.Windows.Forms.Control owner;
         readonly Action step;
         readonly System.Threading.ManualResetEventSlim gate = new System.Threading.ManualResetEventSlim(false);
+        readonly object gateLock = new object();
+        bool disposed, loopExited, gateDisposed;
         volatile bool active, closing;
         volatile float dt = DisplayDt(null);
         int pending;
@@ -175,8 +200,18 @@ namespace MacDock
         public bool Active { get { return active; } }
         public double Dt { get { return dt; } }
 
-        public void Wake() { CheckMonitor(); active = true; gate.Set(); }
-        public void Sleep() { active = false; gate.Reset(); }
+        public void Wake()
+        {
+            if (closing) return;
+            CheckMonitor();
+            active = true;
+            lock (gateLock) { if (!disposed && !gateDisposed) gate.Set(); }
+        }
+        public void Sleep()
+        {
+            active = false;
+            lock (gateLock) { if (!disposed && !gateDisposed) gate.Reset(); }
+        }
 
         // The time to advance by for a measured frame gap. Gaps of about one refresh are evened out so springs don't jitter,
         // but the difference is carried over, so motion always runs at real time whatever rate the frames arrive at.
@@ -193,35 +228,58 @@ namespace MacDock
 
         void Loop()
         {
-            timeBeginPeriod(1);
-            long prev = 0;
-            while (!closing)
+            AcquireTimerPeriod();
+            try
             {
-                if (!active) { prev = 0; gate.Wait(250); continue; }
-                WaitFrame();
-                long t =Stopwatch.GetTimestamp();
-                if (prev != 0)
+                long prev = 0;
+                while (!closing)
                 {
-                    double d = (t - prev) / (double)Stopwatch.Frequency;
-                    if (!haveWait && d > 1.0 / 300 && d < 1.0 / 30) dt = (float)(dt * 0.85 + d * 0.15);
-                    else if (haveWait) { if (d < dt * 0.5 || d > dt * 1.7) { if (++offRate > 12) { vblankBad = true; recheck = true; offRate = 0; } } else if (offRate > 0) offRate--; } // wait ticking off the monitor rate: give up on it
+                    if (!active)
+                    {
+                        prev = 0;
+                        try { gate.Wait(250); }
+                        catch (ObjectDisposedException) { break; }
+                        continue;
+                    }
+                    WaitFrame();
+                    long t = Stopwatch.GetTimestamp();
+                    if (prev != 0)
+                    {
+                        double d = (t - prev) / (double)Stopwatch.Frequency;
+                        if (!haveWait && d > 1.0 / 300 && d < 1.0 / 30) dt = (float)(dt * 0.85 + d * 0.15);
+                        else if (haveWait) { if (d < dt * 0.5 || d > dt * 1.7) { if (++offRate > 12) { vblankBad = true; recheck = true; offRate = 0; } } else if (offRate > 0) offRate--; } // wait ticking off the monitor rate: give up on it
+                    }
+                    prev = t;
+                    if (closing || !active || !owner.IsHandleCreated) continue;
+                    if (OffThread) { step(); continue; }
+                    long wait = System.Threading.Interlocked.Read(ref minGap);
+                    if (wait != 0 && t - System.Threading.Interlocked.Read(ref stepBegan) < wait) continue;
+                    // WinForms drains a control's callback queue before returning to the message loop, so a frame queued while a slow
+                    // step is still running keeps input and other windows waiting for good. Queue only between steps, after a
+                    // short gap. (A step running over 0.5 s is a modal loop, e.g. drag and drop: keep its frames coming.)
+                    long busy = System.Threading.Interlocked.Read(ref busySince);
+                    if (busy != 0 && t - busy < Stopwatch.Frequency / 2) continue;
+                    long minPostGap = Math.Min(Stopwatch.Frequency / 1000, Math.Max(Stopwatch.Frequency / 4000, (long)(dt * Stopwatch.Frequency * 0.10f)));
+                    if (t - System.Threading.Interlocked.Read(ref stepEnd) < minPostGap) continue;
+                    if (System.Threading.Interlocked.Exchange(ref pending, 1) == 0)
+                    {
+                        try { owner.BeginInvoke(new Action(RunStep)); }
+                        catch { System.Threading.Interlocked.Exchange(ref pending, 0); }
+                    }
                 }
-                prev = t;
-                if (closing || !active || !owner.IsHandleCreated) continue;
-                if (OffThread) { step(); continue; }
-                long wait = System.Threading.Interlocked.Read(ref minGap);
-                if (wait != 0 && t - System.Threading.Interlocked.Read(ref stepBegan) < wait) continue;
-                // WinForms drains a control's callback queue before returning to the message loop, so a frame queued while a slow
-                // step is still running keeps input and other windows waiting for good. Queue only between steps, after a
-                // short gap. (A step running over 0.5 s is a modal loop, e.g. drag and drop: keep its frames coming.)
-                long busy = System.Threading.Interlocked.Read(ref busySince);
-                if (busy != 0 && t - busy < Stopwatch.Frequency / 2) continue;
-                long minPostGap = Math.Min(Stopwatch.Frequency / 1000, Math.Max(Stopwatch.Frequency / 4000, (long)(dt * Stopwatch.Frequency * 0.10f)));
-                if (t - System.Threading.Interlocked.Read(ref stepEnd) < minPostGap) continue;
-                if (System.Threading.Interlocked.Exchange(ref pending, 1) == 0)
+            }
+            finally
+            {
+                if (haveWait) { try { CloseAdapter c = new CloseAdapter { hAdapter = wait.hAdapter }; D3DKMTCloseAdapter(ref c); } catch { } haveWait = false; }
+                ReleaseTimerPeriod();
+                lock (gateLock)
                 {
-                    try { owner.BeginInvoke(new Action(RunStep)); }
-                    catch { System.Threading.Interlocked.Exchange(ref pending, 0); }
+                    loopExited = true;
+                    if (disposed && !gateDisposed)
+                    {
+                        gateDisposed = true;
+                        gate.Dispose();
+                    }
                 }
             }
         }
@@ -239,7 +297,21 @@ namespace MacDock
             }
         }
 
-        public void Dispose() { closing = true; gate.Set(); }
+        public void Dispose()
+        {
+            closing = true;
+            active = false;
+            lock (gateLock)
+            {
+                if (disposed) return;
+                disposed = true;
+                if (!gateDisposed)
+                {
+                    if (loopExited) { gateDisposed = true; gate.Dispose(); }
+                    else gate.Set();
+                }
+            }
+        }
     }
 
     // Drop-in for a short WinForms Timer used for fades: Tick fires once per display refresh instead of every ~15.6 ms.

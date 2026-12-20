@@ -106,53 +106,59 @@ namespace MacDock
             }
 
             IntPtr snap = CreateToolhelp32Snapshot(2, 0);
-            if (snap == new IntPtr(-1)) return res;
+            if (snap == IntPtr.Zero || snap == new IntPtr(-1)) return res;
             var next = new Dictionary<int, Prev>();
-            var e = new PE32 { dwSize = (uint)Marshal.SizeOf(typeof(PE32)) };
-            bool ok = Process32FirstW(snap, ref e);
-            while (ok)
+            try
             {
-                int pid = (int)e.pid;
-                if (pid != 0)
+                var e = new PE32 { dwSize = (uint)Marshal.SizeOf(typeof(PE32)) };
+                bool ok = Process32FirstW(snap, ref e);
+                while (ok)
                 {
-                    var r = new TmRow { Pid = pid, Threads = (int)e.cntThreads };
-                    string nm = e.exe ?? "";
-                    r.Name = nm.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? nm.Substring(0, nm.Length - 4) : nm;
-                    var pv = new Prev();
-                    IntPtr h = OpenProcess(0x1000, false, pid);
-                    if (h != IntPtr.Zero)
+                    int pid = (int)e.pid;
+                    if (pid != 0)
                     {
-                        long c, x, k, u;
-                        if (GetProcessTimes(h, out c, out x, out k, out u))
+                        var r = new TmRow { Pid = pid, Threads = (int)e.cntThreads };
+                        string nm = e.exe ?? "";
+                        r.Name = nm.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? nm.Substring(0, nm.Length - 4) : nm;
+                        var pv = new Prev();
+                        IntPtr h = OpenProcess(0x1000, false, pid);
+                        if (h != IntPtr.Zero)
                         {
-                            pv.Cpu = k + u; Prev p;
-                            if (dt100 > 0 && prev.TryGetValue(pid, out p)) r.Cpu = Math.Max(0, Math.Min(100, (pv.Cpu - p.Cpu) * 100.0 / (dt100 * cpus)));
-                        }
-                        PMC m;
-                        if (K32GetProcessMemoryInfo(h, out m, (uint)Marshal.SizeOf(typeof(PMC)))) { r.Mem = (long)(ulong)m.work; r.Priv = (long)(ulong)m.priv; }
-                        IOC io;
-                        if (GetProcessIoCounters(h, out io))
-                        {
-                            pv.Rd = io.rBytes; pv.Wr = io.wBytes; r.ReadTot = (long)io.rBytes; r.WriteTot = (long)io.wBytes;
-                            Prev p;
-                            if (dtSec > 0 && prev.TryGetValue(pid, out p))
+                            try
                             {
-                                if (io.rBytes >= p.Rd) r.ReadBps = (io.rBytes - p.Rd) / dtSec;
-                                if (io.wBytes >= p.Wr) r.WriteBps = (io.wBytes - p.Wr) / dtSec;
+                                long c, x, k, u;
+                                if (GetProcessTimes(h, out c, out x, out k, out u))
+                                {
+                                    pv.Cpu = k + u; Prev p;
+                                    if (dt100 > 0 && prev.TryGetValue(pid, out p)) r.Cpu = Math.Max(0, Math.Min(100, (pv.Cpu - p.Cpu) * 100.0 / (dt100 * cpus)));
+                                }
+                                PMC m;
+                                if (K32GetProcessMemoryInfo(h, out m, (uint)Marshal.SizeOf(typeof(PMC)))) { r.Mem = (long)(ulong)m.work; r.Priv = (long)(ulong)m.priv; }
+                                IOC io;
+                                if (GetProcessIoCounters(h, out io))
+                                {
+                                    pv.Rd = io.rBytes; pv.Wr = io.wBytes; r.ReadTot = (long)io.rBytes; r.WriteTot = (long)io.wBytes;
+                                    Prev p;
+                                    if (dtSec > 0 && prev.TryGetValue(pid, out p))
+                                    {
+                                        if (io.rBytes >= p.Rd) r.ReadBps = (io.rBytes - p.Rd) / dtSec;
+                                        if (io.wBytes >= p.Wr) r.WriteBps = (io.wBytes - p.Wr) / dtSec;
+                                    }
+                                }
+                                var sb = new StringBuilder(520); int len = sb.Capacity;
+                                if (QueryFullProcessImageNameW(h, 0, sb, ref len)) r.Path = sb.ToString();
                             }
+                            finally { CloseHandle(h); }
                         }
-                        var sb = new StringBuilder(520); int len = sb.Capacity;
-                        if (QueryFullProcessImageNameW(h, 0, sb, ref len)) r.Path = sb.ToString();
-                        CloseHandle(h);
+                        uint sid; if (ProcessIdToSessionId((uint)pid, out sid)) r.Session = (int)sid;
+                        next[pid] = pv;
+                        res.Procs.Add(r);
+                        res.Threads += r.Threads; res.TotRd += r.ReadBps; res.TotWr += r.WriteBps;
                     }
-                    uint sid; if (ProcessIdToSessionId((uint)pid, out sid)) r.Session = (int)sid;
-                    next[pid] = pv;
-                    res.Procs.Add(r);
-                    res.Threads += r.Threads; res.TotRd += r.ReadBps; res.TotWr += r.WriteBps;
+                    ok = Process32NextW(snap, ref e);
                 }
-                ok = Process32NextW(snap, ref e);
             }
-            CloseHandle(snap);
+            finally { CloseHandle(snap); }
             prev.Clear(); foreach (var kv in next) prev[kv.Key] = kv.Value;
 
             try
@@ -732,6 +738,7 @@ namespace MacDock
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             tick.Stop(); glide.Stop(); sbTimer.Stop();
+            tick.Dispose(); sbTimer.Dispose();
             rowText.Dispose();
             if (rimTile != null) { rimTile.Dispose(); rimTile = null; rimKey = null; }
             handleCache = IntPtr.Zero;
@@ -1453,9 +1460,19 @@ namespace MacDock
             {
                 using (Icon ic = Icon.ExtractAssociatedIcon(path))
                 {
+                    if (ic == null) return Generic();
                     int sz = P(16);
                     b = new Bitmap(sz, sz);
-                    using (var gg = Graphics.FromImage(b)) { gg.InterpolationMode = InterpolationMode.HighQualityBicubic; gg.DrawImage(ic.ToBitmap(), 0, 0, sz, sz); }
+                    try
+                    {
+                        using (var gg = Graphics.FromImage(b))
+                        using (Bitmap raw = ic.ToBitmap())
+                        {
+                            gg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            gg.DrawImage(raw, 0, 0, sz, sz);
+                        }
+                    }
+                    catch { b.Dispose(); throw; }
                 }
             }
             catch { b = Generic(); return b; }
@@ -1662,7 +1679,8 @@ namespace MacDock
             FillRound(g, Theme.Light ? Color.FromArgb(250, 250, 250, 252) : Color.FromArgb(255, 48, 48, 52), card, P(14));
             if (GlassRim.On) GlassRim.Draw(g, new RectangleF(card.X + .5f, card.Y + .5f, card.Width - 1, card.Height - 1), 14 * S, S, false, null, GlassRim.Soft);
             string[] parts = sheetText.Split('\n');
-            Draw(g, parts[0], Typography.Heading(), Txt(1f), new RectangleF(card.X + P(20), card.Y + P(18), card.Width - P(40), P(44)), new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near });
+            using (var sfTitle = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Near })
+                Draw(g, parts[0], Typography.Heading(), Txt(1f), new RectangleF(card.X + P(20), card.Y + P(18), card.Width - P(40), P(44)), sfTitle);
             if (parts.Length > 1) Draw(g, parts[1], Typography.Secondary(), Txt(0.65f), new RectangleF(card.X + P(20), card.Y + P(62), card.Width - P(40), P(26)), sfCenter);
             int bh = P(30), by = card.Bottom - P(18) - bh;
             sheetOk = sheetCancel = sheetQuit = sheetForce = Rectangle.Empty;

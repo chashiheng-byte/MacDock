@@ -47,7 +47,13 @@ namespace MacDock
         static readonly Dictionary<string, Day> days = new Dictionary<string, Day>();
         static readonly Dictionary<string, string> paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        const int MaxIcons = 64;
+        const long IconRetireMs = 5000;
         static readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase); // null while loading or when there is none
+        static readonly LinkedList<string> iconOrder = new LinkedList<string>();
+        static readonly Dictionary<string, LinkedListNode<string>> iconNodes = new Dictionary<string, LinkedListNode<string>>(StringComparer.OrdinalIgnoreCase);
+        static readonly Queue<KeyValuePair<long, Bitmap>> retiredIcons = new Queue<KeyValuePair<long, Bitmap>>();
+        static readonly Stopwatch iconClock = Stopwatch.StartNew();
         static System.Threading.Timer timer;
         static bool loaded, dirty, test;
         static readonly Queue<KeyValuePair<string, string>> wanted = new Queue<KeyValuePair<string, string>>();
@@ -56,7 +62,9 @@ namespace MacDock
         static DateTime sampled = DateTime.UtcNow, saved = DateTime.UtcNow;
         static int ticking;
         public static int Stamp;                    // bumps on every counted step, so widgets redraw as soon as the numbers change
+        static IntPtr lastHwnd;
         static uint lastPid;
+        static bool lastIsHost;
         static string lastKey, lastPath;
 
         static string FilePath { get { return Path.Combine(AppPaths.DataDir, "screentime.txt"); } }
@@ -125,13 +133,14 @@ namespace MacDock
             string cn = cls.ToString();
             if (cn == "Progman" || cn == "WorkerW" || cn == "Shell_TrayWnd" || cn == "Shell_SecondaryTrayWnd" || cn == "TaskListThumbnailWnd" || cn == "MultitaskingViewFrame" || cn == "XamlExplorerHostIslandWindow" || cn == "ForegroundStaging" || cn == "TopLevelWindowForOverflowXamlIsland") return;
             if (idle && !Watching(w)) return;
-            if (pid != lastPid)
+            if (w != lastHwnd || pid != lastPid || lastIsHost)
             {
                 string path = ImagePath(pid);
                 if (path == null) return;
                 string key = Path.GetFileNameWithoutExtension(path);
+                bool isHost = key.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase);
                 // Store apps sit inside a host window: count the app in it, not the host.
-                if (key.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                if (isHost)
                 {
                     uint host = pid; string inner = null;
                     EnumChildWindows(w, (c, l) =>
@@ -141,9 +150,15 @@ namespace MacDock
                         return inner == null;
                     }, IntPtr.Zero);
                     if (inner != null) { path = inner; key = Path.GetFileNameWithoutExtension(inner); }
-                    else lastPid = 0;
                 }
-                if (!key.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase)) lastPid = pid;
+                if (isHost && key.Equals("ApplicationFrameHost", StringComparison.OrdinalIgnoreCase))
+                {
+                    lastHwnd = IntPtr.Zero; lastPid = 0; lastIsHost = true;
+                }
+                else
+                {
+                    lastHwnd = w; lastPid = pid; lastIsHost = isHost;
+                }
                 lastKey = key.Replace("|", " "); lastPath = path;
             }
             if (lastKey.Equals("LockApp", StringComparison.OrdinalIgnoreCase) || lastKey.Equals("LogonUI", StringComparison.OrdinalIgnoreCase) || lastKey.Equals("MacDock", StringComparison.OrdinalIgnoreCase)) return;
@@ -197,14 +212,49 @@ namespace MacDock
             return key.Length == 0 ? key : char.ToUpper(key[0]) + key.Substring(1);
         }
 
+        static void TouchIconLocked(string key)
+        {
+            LinkedListNode<string> node;
+            if (iconNodes.TryGetValue(key, out node))
+            {
+                iconOrder.Remove(node);
+                iconOrder.AddLast(node);
+            }
+            else
+            {
+                node = iconOrder.AddLast(key);
+                iconNodes[key] = node;
+            }
+        }
+
+        static void RetireBitmapLocked(Bitmap bmp, List<Bitmap> readyToDispose)
+        {
+            long now = iconClock.ElapsedMilliseconds;
+            if (bmp != null) retiredIcons.Enqueue(new KeyValuePair<long, Bitmap>(now, bmp));
+            while (retiredIcons.Count > 0 && now - retiredIcons.Peek().Key >= IconRetireMs)
+                readyToDispose.Add(retiredIcons.Dequeue().Value);
+        }
+
+        static void DisposeBitmaps(List<Bitmap> list)
+        {
+            if (list == null) return;
+            foreach (Bitmap b in list)
+                try { b.Dispose(); } catch { }
+        }
+
         // The app's icon, or null until the worker has loaded it (or when it has none).
         public static Bitmap Icon(string key)
         {
+            if (string.IsNullOrEmpty(key)) return null;
             string path;
             lock (gate)
             {
                 Bitmap b;
-                if (icons.TryGetValue(key, out b)) return b;
+                if (icons.TryGetValue(key, out b))
+                {
+                    if (b != null) TouchIconLocked(key);
+                    return b;
+                }
                 if (!paths.TryGetValue(key, out path)) return null;
                 icons[key] = null;
                 wanted.Enqueue(new KeyValuePair<string, string>(key, path));
@@ -223,11 +273,18 @@ namespace MacDock
             while (true)
             {
                 KeyValuePair<string, string> next;
+                List<Bitmap> toDispose = null;
                 lock (gate)
                 {
-                    if (wanted.Count == 0) { loading = false; return; }
+                    if (retiredIcons.Count > 0)
+                    {
+                        toDispose = new List<Bitmap>();
+                        RetireBitmapLocked(null, toDispose);
+                    }
+                    if (wanted.Count == 0) { loading = false; DisposeBitmaps(toDispose); return; }
                     next = wanted.Dequeue();
                 }
+                DisposeBitmaps(toDispose);
                 try
                 {
                     if (!File.Exists(next.Value)) continue;
@@ -236,7 +293,29 @@ namespace MacDock
                         if (big == null) continue;
                         var small = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                         using (Graphics g = Graphics.FromImage(small)) { g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; g.DrawImage(big, 0, 0, 64, 64); }
-                        lock (gate) icons[next.Key] = small;
+                        var disposeNow = new List<Bitmap>();
+                        lock (gate)
+                        {
+                            Bitmap old;
+                            if (icons.TryGetValue(next.Key, out old) && old != null && !object.ReferenceEquals(old, small))
+                                RetireBitmapLocked(old, disposeNow);
+                            icons[next.Key] = small;
+                            TouchIconLocked(next.Key);
+                            while (iconOrder.Count > MaxIcons)
+                            {
+                                string oldest = iconOrder.First.Value;
+                                iconOrder.RemoveFirst();
+                                iconNodes.Remove(oldest);
+                                Bitmap evicted;
+                                if (icons.TryGetValue(oldest, out evicted))
+                                {
+                                    icons.Remove(oldest);
+                                    if (evicted != null) RetireBitmapLocked(evicted, disposeNow);
+                                }
+                            }
+                            RetireBitmapLocked(null, disposeNow);
+                        }
+                        DisposeBitmaps(disposeNow);
                     }
                 }
                 catch (Exception e) { Program.Log("Screen Time icon " + next.Key + ": " + e.Message); }
@@ -280,9 +359,10 @@ namespace MacDock
 
         static void Load()
         {
+            bool own = false;
             try
             {
-                bool own = File.Exists(FilePath);
+                own = File.Exists(FilePath);
                 // First run: take over what the older dock widget counted ("day|app|seconds").
                 string from = own ? FilePath : Path.Combine(AppPaths.DataDir, "widget-screentime.txt");
                 string[] lines = File.Exists(from) ? File.ReadAllLines(from, Encoding.UTF8) : new string[0];
@@ -290,20 +370,25 @@ namespace MacDock
                 lock (gate)
                     foreach (string line in lines)
                     {
-                        string[] x = (own ? line : "a|" + line).Split('|');
-                        int n;
-                        if (x.Length == 3 && x[0] == "p") { paths[x[1]] = x[2]; apps.Add(x[1]); }
-                        else if (x.Length == 3 && x[0] == "h")
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        try
                         {
-                            Day d = DayFor(x[1]); string[] v = x[2].Split(',');
-                            for (int i = 0; i < 24 && i < v.Length; i++) if (int.TryParse(v[i], out n)) d.Hours[i] = n;
+                            string[] x = (own ? line : "a|" + line).Split('|');
+                            int n;
+                            if (x.Length == 3 && x[0] == "p" && x[1].Length > 0) { paths[x[1]] = x[2]; apps.Add(x[1]); }
+                            else if (x.Length == 3 && x[0] == "h" && x[1].Length > 0)
+                            {
+                                Day d = DayFor(x[1]); string[] v = x[2].Split(',');
+                                for (int i = 0; i < 24 && i < v.Length; i++) if (int.TryParse(v[i], out n)) d.Hours[i] = n;
+                            }
+                            else if (x.Length == 3 && x[0] == "c" && x[1].Length > 0)
+                            {
+                                Day d = DayFor(x[1]); string[] v = x[2].Split(',');
+                                for (int i = 0; i < 96 && i < v.Length; i++) if (int.TryParse(v[i], out n)) d.Cats[i] = n;
+                            }
+                            else if (x.Length == 4 && x[0] == "a" && x[1].Length > 0 && x[2].Length > 0 && int.TryParse(x[3], out n)) DayFor(x[1]).Apps[x[2]] = n;
                         }
-                        else if (x.Length == 3 && x[0] == "c")
-                        {
-                            Day d = DayFor(x[1]); string[] v = x[2].Split(',');
-                            for (int i = 0; i < 96 && i < v.Length; i++) if (int.TryParse(v[i], out n)) d.Cats[i] = n;
-                        }
-                        else if (x.Length == 4 && x[0] == "a" && int.TryParse(x[3], out n)) DayFor(x[1]).Apps[x[2]] = n;
+                        catch (Exception lineEx) { Program.Log("Screen Time parse line: " + lineEx.Message); }
                     }
                 foreach (string key in apps)
                 {
@@ -314,6 +399,16 @@ namespace MacDock
                 loaded = true;
             }
             catch (IOException e) { Program.Log("Screen Time load: " + e.Message); } // try again next step; never overwrite an unread file
+            catch (UnauthorizedAccessException e) { Program.Log("Screen Time load: " + e.Message); } // transient access denial; do not overwrite
+            catch (Exception e)
+            {
+                Program.Log("Screen Time load corrupt/unexpected: " + e.Message);
+                if (own)
+                {
+                    try { File.Copy(FilePath, FilePath + ".corrupt", true); } catch { }
+                }
+                loaded = true; // allow new stats to keep saving instead of dropping everything forever
+            }
         }
 
         static void Save()

@@ -53,7 +53,28 @@ namespace MacDock
             catch (Exception ex) { Program.Log("language resource " + locale + ": " + ex.Message); }
         }
 
-        static string Unescape(string value) { return value.Replace("\\r", "\r").Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\\", "\\"); }
+        static string Unescape(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.IndexOf('\\') < 0) return value;
+            var sb = new StringBuilder(value.Length);
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (c == '\\' && i + 1 < value.Length)
+                {
+                    char next = value[i + 1];
+                    switch (next)
+                    {
+                        case '\\': sb.Append('\\'); i++; continue;
+                        case 'n': sb.Append('\n'); i++; continue;
+                        case 'r': sb.Append('\r'); i++; continue;
+                        case 't': sb.Append('\t'); i++; continue;
+                    }
+                }
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
 
         public static bool IsChinese
         {

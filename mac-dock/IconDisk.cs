@@ -13,23 +13,54 @@ namespace MacDock
     static class IconDisk
     {
         static readonly string Dir = Path.Combine(AppPaths.DataDir, "iconcache");
-        static string baseStamp;
+        static readonly object stampGate = new object();
+        static readonly System.Diagnostics.Stopwatch stampClock = System.Diagnostics.Stopwatch.StartNew();
+        static long exeTicks = -1;
+        static string cachedDirKey;
+        static string cachedDirStamp;
+        static long cachedDirAt = -10000;
 
         static string BaseStamp()
         {
-            if (baseStamp != null) return baseStamp;
-            var sb = new StringBuilder("v1|");
-            try { sb.Append(File.GetLastWriteTimeUtc(System.Windows.Forms.Application.ExecutablePath).Ticks).Append('|'); } catch { }
-            sb.Append(Theme.Light).Append('|');
-            try { sb.Append(IconPack.Enabled).Append('|'); } catch { }
-            try
+            bool light = Theme.Light;
+            bool packOn = false;
+            string customDir = null;
+            try { packOn = IconPack.Enabled; } catch { }
+            try { customDir = IconPack.CustomDir; } catch { }
+
+            string dirStamp;
+            long ticks;
+            lock (stampGate)
             {
-                foreach (string d in new[] { AppPaths.IconsDir, IconPack.CustomDir, Path.Combine(AppPaths.IconsDir, "dark"), Path.GetFullPath(Path.Combine(AppPaths.ExeDir, "..", "icons")), Path.GetFullPath(Path.Combine(AppPaths.ExeDir, "..", "dark-icons")), Path.Combine(AppPaths.ExeDir, "icons-theme") })
-                    if (Directory.Exists(d)) sb.Append(d).Append(Directory.GetLastWriteTimeUtc(d).Ticks).Append('|');
-                if (File.Exists(AppPaths.IconMap)) sb.Append(File.GetLastWriteTimeUtc(AppPaths.IconMap).Ticks);
+                if (exeTicks < 0)
+                {
+                    try { exeTicks = File.GetLastWriteTimeUtc(System.Windows.Forms.Application.ExecutablePath).Ticks; }
+                    catch { exeTicks = 0; }
+                }
+                ticks = exeTicks;
+                long now = stampClock.ElapsedMilliseconds;
+                string dirKey = (customDir ?? "") + "|" + IconChoice.Version;
+                if (cachedDirStamp == null || cachedDirKey != dirKey || now - cachedDirAt >= 2000)
+                {
+                    var dsb = new StringBuilder();
+                    try
+                    {
+                        foreach (string d in new[] { AppPaths.IconsDir, customDir, Path.Combine(AppPaths.IconsDir, "dark"), Path.GetFullPath(Path.Combine(AppPaths.ExeDir, "..", "icons")), Path.GetFullPath(Path.Combine(AppPaths.ExeDir, "..", "dark-icons")), Path.Combine(AppPaths.ExeDir, "icons-theme") })
+                            if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) dsb.Append(d).Append(Directory.GetLastWriteTimeUtc(d).Ticks).Append('|');
+                        if (File.Exists(AppPaths.IconMap)) dsb.Append(File.GetLastWriteTimeUtc(AppPaths.IconMap).Ticks);
+                    }
+                    catch { }
+                    cachedDirKey = dirKey;
+                    cachedDirStamp = dsb.ToString();
+                    cachedDirAt = now;
+                }
+                dirStamp = cachedDirStamp;
             }
-            catch { }
-            return baseStamp = sb.ToString();
+
+            var sb = new StringBuilder("v1|");
+            if (ticks != 0) sb.Append(ticks).Append('|');
+            sb.Append(light).Append('|').Append(packOn).Append('|').Append(customDir ?? "").Append('|').Append(dirStamp);
+            return sb.ToString();
         }
 
         static string PathFor(string key, string target)
@@ -66,9 +97,17 @@ namespace MacDock
             {
                 Directory.CreateDirectory(Dir);
                 string p = PathFor(key, target);
-                string tmp = p + "." + Environment.TickCount + ".tmp";
-                using (var copy = new Bitmap(bmp)) copy.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
-                if (File.Exists(p)) File.Delete(tmp); else File.Move(tmp, p);
+                string tmp = p + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    using (var copy = new Bitmap(bmp)) copy.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
+                    if (File.Exists(p)) File.Replace(tmp, p, null); else File.Move(tmp, p);
+                }
+                catch
+                {
+                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                    throw;
+                }
                 // keep the folder from growing forever: drop files not touched for 60 days
                 if ((Environment.TickCount & 7) == 0)
                     foreach (string f in Directory.GetFiles(Dir, "*.png"))
